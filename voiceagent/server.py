@@ -110,7 +110,10 @@ async def run_ws_session(ws, *, storage: Storage, scenario: Scenario,
             turn = await agent.finalize(prep, turn)
             await speak_only(turn.say, turn.language, turn.template)
         await ws.send(json.dumps({"type": "call_end", "outcome": agent.outcome or "no_agreement",
-                                  "verified": agent.verified, "call_id": call_id}))
+                                  "verified": agent.verified, "call_id": call_id,
+                                  "barge_ins": pipeline.metrics["barge_ins"],
+                                  "interrupted_speaks": pipeline.metrics["interrupted_speaks"],
+                                  "llm_aborts": pipeline.metrics["llm_aborts"]}))
         storage.finish_call(
             call_id, ended_at=time.time(), outcome=agent.outcome or "no_agreement",
             verified=agent.verified, language=agent.language,

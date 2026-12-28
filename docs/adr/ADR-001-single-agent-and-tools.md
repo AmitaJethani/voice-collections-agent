@@ -23,7 +23,7 @@ A collections call has distinct phases — greet/verify, disclose and negotiate,
 
 ## Consequences
 
-- **Positive**: one LLM hop per spoken turn fits the latency budget (configured p50 TTFB on LLM turns 356.6 ms including code overhead). Deterministic guards make the eval assertions meaningful (S06 fail-twice, S08 adversarial leak blocked, S22 retry replay, S11/S23 stop-after-escalation). Fewer moving parts; one process; tools reusable from the WebSocket server and the scenario runner.
+- **Positive**: one LLM hop per spoken turn fits the latency budget (configured p50 TTFB on LLM turns 357.40 ms including code overhead). Deterministic guards make the eval assertions meaningful (S06 fail-twice, S08 adversarial leak blocked, S22 retry replay, S11/S23 stop-after-escalation). Fewer moving parts; one process; tools reusable from the WebSocket server and the scenario runner.
 - **Negative**: one context/prompt must cover negotiation and objection handling; there is no specialist supervisor prompt. If dispute complexity grows, we will need either a richer tool set or a separate model call — the state machine boundary makes that a local change.
 - **Reversibility**: high. Tool schemas and the state machine stay the same if a phase is later split into a sub-agent; only the brain call inside `prepare_turn` changes. No data migration.
 

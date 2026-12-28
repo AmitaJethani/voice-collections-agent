@@ -35,6 +35,8 @@ python -m voiceagent cost                  # lever ON/OFF over 25 scenarios -> r
 python -m voiceagent call --scenario S01_happy_path   # transcript + waterfall -> reports/demo-S01_happy_path.md
 pytest -q                                  # 32 tests
 python scripts/smoke_ws.py                 # loopback WS /ws/call smoke test
+python scripts/smoke_ws.py --barge-in      # same, caller talks over the greeting (realtime pacing)
+python scripts/cross_check.py              # repo self-audit: code <-> evals <-> reports <-> docs
 ```
 
 ## SQLite schema (`data/calls.db`)

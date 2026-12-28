@@ -1,6 +1,6 @@
 {
   "call": 35,
-  "call_id": "bench-configured-035-1798442479465-467577",
+  "call_id": "bench-configured-035-1798442754627-250362",
   "scenario": "BENCH_mixed_call",
   "mode": "configured",
   "turns": [
@@ -8,48 +8,48 @@
       "turn_index": 0,
       "template": true,
       "barge_in": false,
-      "asr_ms": 90.2312,
+      "asr_ms": 90.4653,
       "llm_ms": 0.0,
-      "tts_ms": 82.7198,
-      "ttfb_ms": 172.951
+      "tts_ms": 82.1931,
+      "ttfb_ms": 172.6584
     },
     {
       "turn_index": 1,
       "template": false,
       "barge_in": false,
-      "asr_ms": 90.9297,
-      "llm_ms": 181.6733,
-      "tts_ms": 81.4106,
-      "ttfb_ms": 354.0137
+      "asr_ms": 90.4624,
+      "llm_ms": 181.8228,
+      "tts_ms": 81.6088,
+      "ttfb_ms": 353.894
     },
     {
       "turn_index": 2,
       "template": false,
       "barge_in": false,
-      "asr_ms": 91.0897,
-      "llm_ms": 182.9855,
-      "tts_ms": 80.1911,
-      "ttfb_ms": 354.2664
+      "asr_ms": 90.3659,
+      "llm_ms": 181.2921,
+      "tts_ms": 80.4985,
+      "ttfb_ms": 352.1564
     },
     {
       "turn_index": 3,
       "template": false,
       "barge_in": false,
-      "asr_ms": 90.2414,
-      "llm_ms": 182.5483,
-      "tts_ms": 83.0233,
-      "ttfb_ms": 355.813
+      "asr_ms": 90.946,
+      "llm_ms": 189.0361,
+      "tts_ms": 82.8927,
+      "ttfb_ms": 362.8747
     },
     {
       "turn_index": 4,
       "template": false,
       "barge_in": false,
-      "asr_ms": 90.1501,
-      "llm_ms": 182.1842,
-      "tts_ms": 88.1855,
-      "ttfb_ms": 360.5199
+      "asr_ms": 90.7748,
+      "llm_ms": 184.2482,
+      "tts_ms": 86.8831,
+      "ttfb_ms": 361.9061
     }
   ],
-  "call_ttfb_p50_ms": 354.2664,
-  "call_ttfb_p95_ms": 359.5785
+  "call_ttfb_p50_ms": 353.894,
+  "call_ttfb_p95_ms": 362.681
 }

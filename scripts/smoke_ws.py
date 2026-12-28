@@ -1,10 +1,17 @@
-"""Loopback smoke test for the WebSocket /ws/call server.
+"""Loopback smoke tests for the WebSocket /ws/call server.
 
 Starts the server in-process on a free port, connects a client, sends
-speech-burst/ silence PCM16 8 kHz frames for the scenario's caller utterances,
+speech-burst/silence PCM16 8 kHz frames for the scenario's caller utterances,
 and prints the JSON events + audio frames received.
 
-Usage: python scripts/smoke_ws.py [scenario_id]
+  python scripts/smoke_ws.py                 # normal scripted call
+  python scripts/smoke_ws.py --barge-in      # caller interrupts while the
+                                             # agent is still speaking the greeting
+
+With --barge-in the server runs in realtime pacing (20 ms per outgoing frame),
+so the client can start talking over the greeting; the call must still finish
+with an agreement and the call_end event must report at least one barge-in and
+one interrupted speech.
 """
 import asyncio
 import json
@@ -23,12 +30,13 @@ from voiceagent.server import serve
 from voiceagent.storage import Storage
 
 
-async def main(scenario_id: str = "S01_happy_path") -> int:
+async def main(scenario_id: str = "S01_happy_path", barge_in: bool = False) -> int:
     _, scenarios = load_scenarios()
     sc = next(s for s in scenarios if s.id == scenario_id)
-    port = 18765
+    port = 18765 if not barge_in else 18766
     storage = Storage(ROOT / "data" / "smoke_ws.db")
-    server_task = asyncio.create_task(serve("127.0.0.1", port, scenario_id, storage=storage))
+    server_task = asyncio.create_task(serve("127.0.0.1", port, scenario_id, storage=storage,
+                                            realtime=barge_in))
     await asyncio.sleep(0.3)
 
     events: list[dict] = []
@@ -52,7 +60,7 @@ async def main(scenario_id: str = "S01_happy_path") -> int:
 
             rtask = asyncio.create_task(receiver())
 
-            async def wait_for_agent_text(prev_count: int, timeout: float = 5.0):
+            async def wait_for_agent_text(prev_count: int, timeout: float = 8.0):
                 loop = asyncio.get_event_loop()
                 deadline = loop.time() + timeout
                 while True:
@@ -69,20 +77,34 @@ async def main(scenario_id: str = "S01_happy_path") -> int:
                     except asyncio.TimeoutError:
                         return False
 
-            await wait_for_agent_text(0)  # greeting
+            await wait_for_agent_text(0)  # greeting has started
 
             speech_frames = [speech_frame(i) for i in range(15)]  # 300 ms of speech
             sil_frames = [silence_frame() for _ in range(int(ENDPOINT_SILENCE_MS / FRAME_MS) + 5)]
-            for utt in sc.utterances:
-                prev = sum(1 for e in events if e.get("type") == "agent_text")
+
+            async def send_burst():
                 for f in speech_frames + sil_frames:
                     await ws.send(f)
                     await asyncio.sleep(0.001)
+
+            if barge_in:
+                # speak over the greeting while it is still streaming
+                await asyncio.sleep(0.15)
+                prev = sum(1 for e in events if e.get("type") == "agent_text")
+                await send_burst()          # -> barge-in + first caller utterance
+                await wait_for_agent_text(prev)
+                remaining = sc.utterances[1:]
+            else:
+                remaining = sc.utterances
+
+            for utt in remaining:
+                prev = sum(1 for e in events if e.get("type") == "agent_text")
+                await send_burst()
                 await wait_for_agent_text(prev)
                 if end_flag.is_set():
                     break
             try:
-                await asyncio.wait_for(end_flag.wait(), timeout=5.0)
+                await asyncio.wait_for(end_flag.wait(), timeout=8.0)
             except asyncio.TimeoutError:
                 pass
             rtask.cancel()
@@ -92,7 +114,7 @@ async def main(scenario_id: str = "S01_happy_path") -> int:
         await asyncio.gather(server_task, return_exceptions=True)
         storage.close()
 
-    print(f"scenario: {sc.id}")
+    print(f"scenario: {sc.id}  barge_in={barge_in}")
     print(f"audio frames received: {audio_frames}")
     for e in events:
         if e.get("type") == "agent_text":
@@ -100,13 +122,20 @@ async def main(scenario_id: str = "S01_happy_path") -> int:
         elif e.get("type") == "caller_text":
             print(f"  caller_text: {e.get('text')[:90]}")
         elif e.get("type") == "call_end":
-            print(f"  call_end: outcome={e.get('outcome')} verified={e.get('verified')}")
+            print(f"  call_end: outcome={e.get('outcome')} verified={e.get('verified')} "
+                  f"barge_ins={e.get('barge_ins')} interrupted_speaks={e.get('interrupted_speaks')}")
+    ends = [e for e in events if e.get("type") == "call_end"]
     assert audio_frames > 100, "no TTS audio received"
-    assert any(e.get("type") == "call_end" for e in events), "call did not end"
+    assert ends, "call did not end"
+    assert ends[0].get("outcome") == "agreement_logged", f"unexpected outcome: {ends[0].get('outcome')}"
+    if barge_in:
+        assert ends[0].get("barge_ins", 0) >= 1, "no barge-in observed"
+        assert ends[0].get("interrupted_speaks", 0) >= 1, "greeting speech was not interrupted"
     print("SMOKE OK")
     return 0
 
 
 if __name__ == "__main__":
-    sid = sys.argv[1] if len(sys.argv) > 1 else "S01_happy_path"
-    sys.exit(asyncio.run(main(sid)))
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    sid = args[0] if args else "S01_happy_path"
+    sys.exit(asyncio.run(main(sid, barge_in="--barge-in" in sys.argv)))

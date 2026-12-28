@@ -20,7 +20,7 @@ Sending these through an LLM adds tokens and an LLM TTFT hop for language the st
 - `messages.py` owns bilingual (en/ar) versions of the four template kinds. The orchestrator speaks them directly when `use_templates=True` — **zero LLM call / zero tokens**.
 - The same code path with `use_templates=False` calls the brain (`compose` on `SimulateBrain`, or a chat completion on the real adapter) to produce the same line, so the lever can be measured like-for-like over all 25 scenarios.
 - The lever is deliberately scoped to **exactly these four kinds**. Verification-fact turns are parsed deterministically (no LLM at all); policy refusals and tool-failure messages are guardrail messages produced by code in both modes so they do not contaminate the lever's measurement.
-- Latency note: on tool turns the LLM is still called once to interpret the caller's request (e.g. "send me the link" → `request_link`); the template replaces the *confirmation* completion, which in this single-hop architecture is folded into the same hop. Only turns with no interpretation at all (mismatch reprompts, verification-failed close) have a true zero-LLM waterfall (configured p50 TTFB 172.9 ms vs 356.6 ms).
+- Latency note: on tool turns the LLM is still called once to interpret the caller's request (e.g. "send me the link" → `request_link`); the template replaces the *confirmation* completion, which in this single-hop architecture is folded into the same hop. Only turns with no interpretation at all (mismatch reprompts, verification-failed close) have a true zero-LLM waterfall (configured p50 TTFB 173.19 ms vs 357.40 ms).
 
 ## Consequences (measured — see `reports/cost.md`)
 

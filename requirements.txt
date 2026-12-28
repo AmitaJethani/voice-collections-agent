@@ -1,4 +1,3 @@
-PYTHONPATH=.
 pytest
 PyYAML
 numpy

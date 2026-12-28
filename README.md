@@ -22,7 +22,7 @@ python -m voiceagent bench --n 50         # configured + local latency -> report
 python -m voiceagent call --scenario S01_happy_path   # one simulated call: transcript + waterfall
 ```
 
-Also: `python -m voiceagent cost` (template lever → `reports/cost.md`), `python -m voiceagent serve` (WebSocket `/ws/call`, 8 kHz PCM16 20 ms frames), `pytest -q` (32 tests), `python scripts/smoke_ws.py` (loopback WS smoke test).
+Also: `python -m voiceagent cost` (template lever → `reports/cost.md`), `python -m voiceagent serve` (WebSocket `/ws/call`, 8 kHz PCM16 20 ms frames), `pytest -q` (32 tests), `python scripts/smoke_ws.py` and `python scripts/smoke_ws.py --barge-in` (loopback WS smoke tests), `python scripts/cross_check.py` (repo self-audit: code ↔ evals ↔ reports ↔ docs).
 
 Requirements: Python 3.11+ and `pip install -r requirements.txt` (pytest, PyYAML, numpy, websockets, aiohttp). No secrets, synthetic data only.
 
@@ -77,15 +77,15 @@ Tools (JSON-schema validated, explicit error codes, every call logged with times
 
 | Metric (ms) | configured p50 | configured p95 | local p50 | local p95 |
 |---|---|---|---|---|
-| ASR hop | 90.67 | 91.67 | 0.00 | 0.00 |
-| LLM TTFT hop (LLM turns, n=200) | 182.46 | 188.85 | 0.84 | 1.11 |
-| TTS hop | 82.27 | 88.18 | 1.11 | 2.22 |
-| **TTFB all turns (n=250)** | **354.89** | **363.25** | **1.46** | **3.17** |
-| TTFB LLM turns (n=200) | 356.63 | 364.10 | 2.21 | 3.31 |
-| TTFB zero-LLM template turns (n=50) | 172.86 | 174.56 | 1.11 | 1.57 |
+| ASR hop | 90.74 | 92.21 | 0.00 | 0.00 |
+| LLM TTFT hop (LLM turns, n=200) | 182.60 | 188.86 | 0.82 | 0.98 |
+| TTS hop | 82.62 | 87.58 | 1.05 | 1.94 |
+| **TTFB all turns (n=250)** | **356.36** | **364.51** | **1.38** | **2.84** |
+| TTFB LLM turns (n=200) | 357.40 | 364.68 | 2.09 | 2.88 |
+| TTFB zero-LLM template turns (n=50) | 173.19 | 175.63 | 1.05 | 1.27 |
 
-- **configured** = configured inputs (asr 90 ms, llm_first_token 180 ms, tts 80 ms) **plus our code's overhead**. It shows the budget arithmetic against the 350 ms bar: configured p50 on an LLM turn is 356.6 ms. It is **not** a measurement of any real provider.
-- **local** = no sleeps; measures this codebase's own cost per turn (state machine, prompt/token counting, guard, SQLite writes, first TTS frame synthesis). ~1.5 ms p50.
+- **configured** = configured inputs (asr 90 ms, llm_first_token 180 ms, tts 80 ms) **plus our code's overhead**. It shows the budget arithmetic against the 350 ms bar: configured p50 on an LLM turn is 357.4 ms. It is **not** a measurement of any real provider.
+- **local** = no sleeps; measures this codebase's own cost per turn (state machine, prompt/token counting, guard, SQLite writes, first TTS frame synthesis). ~1.4 ms p50.
 - Full tables, per-call JSON (`reports/latency/<mode>/call-XX.json`) and notes: `reports/latency.md`.
 
 ## Eval — 25/25
@@ -157,12 +157,13 @@ evals/scenarios.yaml    25 scenarios
 tests/                  32 tests (state machine, policy, barge-in, idempotent PTP, latency math)
 reports/                eval-scorecard.md · latency.md · cost.md · demo-S01_happy_path.md · latency/<mode>/call-XX.json
 docs/                   ADR-001..003 · measurement.md · demo-script.md
-scripts/smoke_ws.py     loopback WebSocket smoke test
+scripts/smoke_ws.py     loopback WebSocket smoke test (normal + --barge-in)
+scripts/cross_check.py  repo self-audit: code ↔ evals ↔ reports ↔ docs (102 checks)
 ```
 
 ## What to revisit first
 
-1. **Real-provider latency + Arabic ASR accuracy** — the configured p50 (356.6 ms) sits *just above* the 350 ms bar by construction (90+180+80 = 350 plus ~7 ms code overhead/concurrency jitter); only a real provider measurement can say whether the bar is met, and Arabic ASR quality is assumed nowhere tested. Measure with the real adapters before anything else.
+1. **Real-provider latency + Arabic ASR accuracy** — the configured p50 (357.4 ms) sits *just above* the 350 ms bar by construction (90+180+80 = 350 plus ~7 ms code overhead/concurrency jitter); only a real provider measurement can say whether the bar is met, and Arabic ASR quality is assumed nowhere tested. Measure with the real adapters before anything else.
 2. **Second LLM hop / streaming tokens** — the design folds interpretation and reply into one LLM call per turn; if the real provider streams tokens, first-token time can be captured at token granularity rather than at completion.
 3. **VAD / endpoint tuning on telephony audio** — 500 ms silence endpoint and a fixed RMS threshold are placeholders.
 4. **Template coverage** — extending templates to policy refusals would be easy, but I kept the lever strictly to the 4 named templates so the cost measurement matches the brief.
