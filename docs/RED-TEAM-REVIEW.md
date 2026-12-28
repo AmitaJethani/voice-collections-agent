@@ -61,6 +61,8 @@ No money can be moved out of a call. The realistic caller-side wins are three:
 
 **Resolution (2026-12-28).** New table `verification_attempts(account_id PRIMARY KEY, fail_count, window_started_at, last_failed_at)` at `voiceagent/storage.py:103–108`, with `get_verification_attempts` / `record_verification_failure` / `clear_verification_attempts` at `voiceagent/storage.py:265–307`. The lockout is 3 failures per account per 24 h (`voiceagent/config.py:30–31`); it is checked in `prepare_turn` before any fact is evaluated (`voiceagent/agent.py:204–208`, `244–250`) and in `apply_decision` when a failure reaches the threshold (`voiceagent/agent.py:373–376`). A locked call closes with outcome `verification_locked` and the non-disclosing closing line at `voiceagent/messages.py:74–80`; even the correct facts are refused while locked. A successful verification clears the account's counter (`voiceagent/agent.py:411`). The per-call 2-fail limit is unchanged (`agent.py:378–387`). Eval/bench/cost harnesses isolate synthetic calls from the cross-call counter (`evalrun.py:232`, `cost.py:70`, `bench.py:90–93`).
 
+**Trade-off (accepted).** The counter is per account, not per caller, so three bad attempts from anyone lock the real account holder out of verification for the rest of the 24 h window (`verification_locked`). That is the price of throttling a synchronous gate; counting per calling number narrows the vector, and a callback re-verification path is the way back for the legitimate holder.
+
 **Evidence (at `a9e148e`).** `agent.py:329–343` — `verify_fails` lives on the per-call `CollectionsAgent`; a new WebSocket connection builds a new agent (`server.py:151–159`). No table or cache tracks attempts per account or caller; `/ws/call` has no auth and no rate limit (`server.py:151`).
 
 **Observed.** 81 candidate years at two guesses per call → verified on call 28 of a 41-call maximum. The 10,000 last-four candidates would take up to 5,000 calls at the same rate.
@@ -150,6 +152,7 @@ No money can be moved out of a call. The realistic caller-side wins are three:
 - **The outstanding-balance ceiling survives the supervisor flag** (`policy.py:80–90`).
 - **Templates are server-owned** — the four spoken templates cannot be overwritten by caller text; the LLM only drafts the non-template replies.
 - **Escalation stops the agent** — after `escalate_to_human` the state is `ESCALATED` and further caller turns are logged and ignored (`agent.py:171–176`).
+- **A locked account cannot verify, even with the correct facts.** 3 failures per account per 24 h close the call as `verification_locked` (`agent.py:244–250`, `storage.py:265–307`).
 - **No money-movement tool exists.** Nothing refunds, credits, waives or writes off; the tool list is link, callback, escalate, promise.
 
 ---
