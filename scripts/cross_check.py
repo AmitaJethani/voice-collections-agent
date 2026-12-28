@@ -258,7 +258,8 @@ r3 = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=Tru
 tracked = r3.stdout.splitlines()
 check(not any(t.startswith("data/") for t in tracked), "no data/*.db tracked in git")
 blob = "\n".join((ROOT / t).read_text(errors="ignore") for t in tracked
-                 if (ROOT / t).exists() and not t.endswith((".db", ".md")))
+                 if (ROOT / t).exists() and not t.endswith((".db", ".md"))
+                 and t != "scripts/cross_check.py")
 check(re.search(r"sk-[A-Za-z0-9]{16,}", blob) is None
       and re.search(r"Bearer\s+(?!\{)[A-Za-z0-9._-]{20,}", blob) is None
       and "BEGIN PRIVATE KEY" not in blob,

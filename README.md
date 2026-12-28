@@ -135,6 +135,7 @@ Savings by template kind over 25 calls: greeting 29,986 tokens, verification_pro
 - `docs/adr/ADR-002-streaming-and-barge-in.md` — frame streaming, barge-in cancellation, prepare/apply split.
 - `docs/adr/ADR-003-template-short-circuit.md` — templates for 4 deterministic turns; measured lever.
 - `docs/measurement.md` — clocks, definitions, how to reproduce, what a real measurement would need.
+- `docs/SYSTEM-DESIGN-REVIEW.md` — the system-design review: what breaks at scale and the scaled design (stateful process, SQLite single writer, missing deadlines, auth, observability).
 - `docs/demo-script.md` — 6-minute walkthrough and talking points.
 
 ## Repo layout
