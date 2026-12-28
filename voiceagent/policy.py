@@ -8,6 +8,11 @@ unless the account carries a `supervisor_flag`.
 ASSUMPTION (documented in README): "unless supervisor flag" is read as
 covering both guards; an override is always logged with reason
 `supervisor_exception` so it is reviewable.
+
+RT-06: the flag is eligibility for an exception, not an exemption. It may
+reach at most SUPERVISOR_MAX_DAYS (60) from the call date (never the
+outstanding-balance ceiling), and the exception is persisted on the promise
+row (`promises.supervisor_exception=1`), not only in an event string.
 """
 from __future__ import annotations
 
@@ -15,10 +20,15 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Optional
 
+from .config import SUPERVISOR_MAX_DAYS
 from .models import Account, format_amount
 
 MAX_PTP_DAYS = 14
 MIN_PTP_RATIO_PCT = 20
+
+
+def max_supervisor_date(call_date: str) -> str:
+    return (date.fromisoformat(call_date) + timedelta(days=SUPERVISOR_MAX_DAYS)).isoformat()
 
 
 @dataclass
@@ -46,6 +56,7 @@ def check_ptp_policy(
     flag = account.supervisor_flag if supervisor_flag is None else supervisor_flag
     min_cents = account.min_ptp_cents
     max_date = max_policy_date(call_date)
+    supervisor_max_date = max_supervisor_date(call_date)
     verdict = PolicyVerdict(
         ok=True,
         max_date_iso=max_date,
@@ -67,6 +78,8 @@ def check_ptp_policy(
     problems: list[str] = []
     if d > date.fromisoformat(max_date):
         problems.append("ptp_date_beyond_14_days")
+    if flag and d > date.fromisoformat(supervisor_max_date):
+        problems.append("ptp_date_beyond_supervisor_cap")
     if amount_cents < min_cents:
         problems.append("ptp_amount_below_20pct")
     if amount_cents > account.balance_cents:
@@ -75,8 +88,9 @@ def check_ptp_policy(
     if not problems:
         return verdict
 
-    # Supervisor flag overrides the date cap and the 20% floor (never the
-    # outstanding-balance ceiling), and the override is logged explicitly.
+    # Supervisor flag overrides the date cap (up to SUPERVISOR_MAX_DAYS) and
+    # the 20% floor (never the outstanding-balance ceiling). The override is
+    # persisted on the promise row by the tool and logged in the event.
     if flag and set(problems) <= {"ptp_date_beyond_14_days", "ptp_amount_below_20pct"}:
         return PolicyVerdict(
             True,

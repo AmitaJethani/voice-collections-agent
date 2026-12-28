@@ -35,6 +35,9 @@ async def main(scenario_id: str = "S01_happy_path", barge_in: bool = False) -> i
     sc = next(s for s in scenarios if s.id == scenario_id)
     port = 18765 if not barge_in else 18766
     storage = Storage(ROOT / "data" / "smoke_ws.db")
+    # Isolated synthetic smoke call: clear any open promise from a previous
+    # smoke run (RT-07) so S01 can log its promise again on the same DB.
+    storage.reset_promises()
     server_task = asyncio.create_task(serve("127.0.0.1", port, scenario_id, storage=storage,
                                             realtime=barge_in))
     await asyncio.sleep(0.3)

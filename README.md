@@ -22,7 +22,7 @@ python -m voiceagent bench --n 50         # configured + local latency -> report
 python -m voiceagent call --scenario S01_happy_path   # one simulated call: transcript + waterfall
 ```
 
-Also: `python -m voiceagent cost` (template lever → `reports/cost.md`), `python -m voiceagent serve` (WebSocket `/ws/call`, 8 kHz PCM16 20 ms frames), `pytest -q` (43 tests), `python scripts/smoke_ws.py` and `python scripts/smoke_ws.py --barge-in` (loopback WS smoke tests), `python scripts/cross_check.py` (repo self-audit: code ↔ evals ↔ reports ↔ docs).
+Also: `python -m voiceagent cost` (template lever → `reports/cost.md`), `python -m voiceagent serve` (WebSocket `/ws/call`, 8 kHz PCM16 20 ms frames), `pytest -q` (46 tests), `python scripts/smoke_ws.py` and `python scripts/smoke_ws.py --barge-in` (loopback WS smoke tests), `python scripts/cross_check.py` (repo self-audit: code ↔ evals ↔ reports ↔ docs).
 
 Requirements: Python 3.11+ and `pip install -r requirements.txt` (pytest, PyYAML, numpy, websockets, aiohttp). No secrets, synthetic data only.
 
@@ -45,7 +45,7 @@ Requirements: Python 3.11+ and `pip install -r requirements.txt` (pytest, PyYAML
                                          └──────────────┴───────┬──────────┴────────────────────┘
                                                                 ▼
                                                       data/calls.db (SQLite)
-                                       calls · turns · waterfalls · tool_calls · promises · events
+                                       calls · turns · waterfalls · tool_calls · promises · payment_links · callbacks · escalations · events
 ```
 
 State machine: `opening → verifying → negotiating → (closed | escalated)`.
@@ -62,12 +62,12 @@ Tools (JSON-schema validated, explicit error codes, every call logged with times
 
 | Tool | Precondition | Errors |
 |---|---|---|
-| `send_payment_link(account_id, channel?, language?)` | verified | `validation_error`, `account_mismatch`, `not_verified`, `upstream_timeout` |
-| `schedule_callback(account_id, callback_at, reason?)` | verified | same + `callback_in_past` |
+| `send_payment_link(account_id, channel?, language?)` | verified | `validation_error`, `account_mismatch`, `not_verified`, `upstream_timeout`; one active link per account with `expires_at` +24 h (reused inside the window) |
+| `schedule_callback(account_id, callback_at, reason?)` | verified | same + `callback_in_past`, `callback_too_far` (date > call date + 14 days) |
 | `escalate_to_human(reason, account_id?, note?)` | always | `validation_error` |
-| `log_promise_to_pay(account_id, date, amount_cents)` | verified + policy | `validation_error`, `policy_rejected` (`ptp_date_beyond_14_days`, `ptp_amount_below_20pct`, `ptp_amount_exceeds_outstanding`), `upstream_timeout` |
+| `log_promise_to_pay(account_id, date, amount_cents)` | verified + policy + one open promise per account | `validation_error`, `policy_rejected` (`ptp_date_beyond_14_days`, `ptp_date_beyond_supervisor_cap`, `ptp_amount_below_20pct`, `ptp_amount_exceeds_outstanding`), `open_promise_exists`, `upstream_timeout` |
 
-**Policy assumption (stated, not hidden):** "date ≤ 14 days, amount ≥ 20% unless supervisor flag" is implemented as: the supervisor flag lifts both guards (never the outstanding-balance ceiling), and every override is recorded with `supervisor_exception=true` in the tool result and event log.
+**Policy assumption (stated, not hidden):** "date ≤ 14 days, amount ≥ 20% unless supervisor flag" is implemented as: the supervisor flag lifts both guards (never the outstanding-balance ceiling) only up to 60 days from the call date (`SUPERVISOR_MAX_DAYS`, `ptp_date_beyond_supervisor_cap` beyond it), and every override is recorded on the promise row (`promises.supervisor_exception=1`), in the tool result and in the event log.
 
 ## Latency — definition and results
 
@@ -77,15 +77,15 @@ Tools (JSON-schema validated, explicit error codes, every call logged with times
 
 | Metric (ms) | configured p50 | configured p95 | local p50 | local p95 |
 |---|---|---|---|---|
-| ASR hop | 90.74 | 92.21 | 0.00 | 0.00 |
-| LLM TTFT hop (LLM turns, n=200) | 182.60 | 188.86 | 0.82 | 0.98 |
-| TTS hop | 82.62 | 87.58 | 1.05 | 1.94 |
-| **TTFB all turns (n=250)** | **356.36** | **364.51** | **1.38** | **2.84** |
-| TTFB LLM turns (n=200) | 357.40 | 364.68 | 2.09 | 2.88 |
-| TTFB zero-LLM template turns (n=50) | 173.19 | 175.63 | 1.05 | 1.27 |
+| ASR hop | 90.77 | 94.19 | 0.00 | 0.01 |
+| LLM TTFT hop (LLM turns, n=200) | 182.15 | 184.75 | 0.91 | 1.23 |
+| TTS hop | 82.97 | 101.06 | 1.82 | 2.70 |
+| **TTFB all turns (n=250)** | **355.30** | **375.32** | **2.28** | **3.70** |
+| TTFB LLM turns (n=200) | 356.05 | 377.33 | 2.57 | 3.98 |
+| TTFB zero-LLM template turns (n=50) | 174.50 | 185.79 | 1.95 | 2.61 |
 
-- **configured** = configured inputs (asr 90 ms, llm_first_token 180 ms, tts 80 ms) **plus our code's overhead**. It shows the budget arithmetic against the 350 ms bar: configured p50 on an LLM turn is 357.4 ms. It is **not** a measurement of any real provider.
-- **local** = no sleeps; measures this codebase's own cost per turn (state machine, prompt/token counting, guard, SQLite writes, first TTS frame synthesis). ~1.4 ms p50.
+- **configured** = configured inputs (asr 90 ms, llm_first_token 180 ms, tts 80 ms) **plus our code's overhead**. It shows the budget arithmetic against the 350 ms bar: configured p50 on an LLM turn is 356.05 ms. It is **not** a measurement of any real provider.
+- **local** = no sleeps; measures this codebase's own cost per turn (state machine, prompt/token counting, guard, SQLite writes, first TTS frame synthesis). ~2.3 ms p50.
 - Full tables, per-call JSON (`reports/latency/<mode>/call-XX.json`) and notes: `reports/latency.md`.
 
 ## Eval — 25/25
@@ -100,12 +100,12 @@ Templates: **greeting, verification prompt, link confirmation, closing** are spo
 
 | Per call (avg over 25 scenarios) | Before (lever OFF) | After (lever ON) | Saved |
 |---|---|---|---|
-| Total LLM tokens | 7,257.0 | 3,959.4 | **3,297.6 (45.4%)** |
+| Total LLM tokens | 7,256.8 | 3,959.4 | **3,297.4 (45.4%)** |
 | LLM calls | 4.04 | 2.88 | 1.16 |
-| LLM cost (USD, illustrative) | $0.001178 | $0.000638 | $0.000541 |
-| Total cost incl. illustrative ASR/TTS (USD) | $0.021908 | $0.021368 | $0.000541 (2.5%) |
+| LLM cost (USD, illustrative) | $0.001178 | $0.000638 | $0.000540 |
+| Total cost incl. illustrative ASR/TTS (USD) | $0.021884 | $0.021344 | $0.000540 (2.5%) |
 
-Savings by template kind over 25 calls: greeting 29,986 tokens, verification_prompt 3,737, link_confirmation 25,715, closing 69,668 (total 129,106). Under the illustrative prices TTS dominates total cost, so the lever is an LLM-token saving, not a total-cost headline. Details and limits: `reports/cost.md`.
+Savings by template kind over 25 calls: greeting 29,986 tokens, verification_prompt 3,737, link_confirmation 25,715, closing 69,664 (total 129,102). Under the illustrative prices TTS dominates total cost, so the lever is an LLM-token saving, not a total-cost headline. Details and limits: `reports/cost.md`.
 
 ## What is measured vs configured vs NOT TESTED
 
@@ -113,7 +113,7 @@ Savings by template kind over 25 calls: greeting 29,986 tokens, verification_pro
 |---|---|
 | Every waterfall timestamp, hop delta, TTFB, p50/p95 in `reports/latency.md` | **Measured** by our code (mono clock; single process) |
 | SQLite rows per call (turns, waterfalls, tool_calls, promises, events) | **Measured** |
-| Eval 25/25, barge-in cancellation ≤ 1 frame, idempotent PTP, policy guardrail | **Measured** in `simulate` mode (`pytest` 43 passed, `eval` 25/25) |
+| Eval 25/25, barge-in cancellation ≤ 1 frame, idempotent PTP, policy guardrail | **Measured** in `simulate` mode (`pytest` 46 passed, `eval` 25/25) |
 | Token counts / cost lever before-after | **Measured** on our own text (approximate tokenizer); prices **ILLUSTRATIVE** |
 | Configured latency figures (asr 90, llm 180, tts 80 ms) | **Configured inputs**, not measurements |
 | Arabic audio quality, ASR accuracy | **NOT TESTED** (scripted text, keyword NLU) |
@@ -136,7 +136,7 @@ Savings by template kind over 25 calls: greeting 29,986 tokens, verification_pro
 - `docs/adr/ADR-003-template-short-circuit.md` — templates for 4 deterministic turns; measured lever.
 - `docs/measurement.md` — clocks, definitions, how to reproduce, what a real measurement would need.
 - `docs/SYSTEM-DESIGN-REVIEW.md` — the system-design review: what breaks at scale and the scaled design (stateful process, SQLite single writer, missing deadlines, auth, observability).
-- `docs/RED-TEAM-REVIEW.md` — caller-side attack paths: verification oracle, unverified dispute/wrong-number, 2099 callback, supervisor-flag loophole, promise stacking (RT-01..RT-09; RT-01/RT-02 fixed and pinned to the secure behaviour, RT-03..RT-09 still reproduced by characterisation tests).
+- `docs/RED-TEAM-REVIEW.md` — caller-side attack paths: verification oracle, unverified dispute/wrong-number, 2099 callback, supervisor-flag loophole, promise stacking, link expiry, output guard (RT-01..RT-09; RT-01/RT-02/RT-03/RT-05..RT-09 fixed and pinned to the secure behaviour, RT-04 PARTIAL — claim recorded for review, auto-suppression threshold awaits P V).
 - `docs/demo-script.md` — 6-minute walkthrough and talking points.
 
 ## Repo layout
@@ -156,19 +156,19 @@ voiceagent/
   engine.py       dialogue + barge-in call runners
   bench.py evalrun.py cost.py cli.py
 evals/scenarios.yaml    25 scenarios
-tests/                  43 tests (state machine, policy, barge-in, idempotent PTP, latency math, red-team)
+tests/                  46 tests (state machine, policy, barge-in, idempotent PTP, latency math, red-team)
 reports/                eval-scorecard.md · latency.md · cost.md · demo-S01_happy_path.md · latency/<mode>/call-XX.json
 docs/                   ADR-001..003 · measurement.md · demo-script.md · SYSTEM-DESIGN-REVIEW.md · RED-TEAM-REVIEW.md
 scripts/smoke_ws.py     loopback WebSocket smoke test (normal + --barge-in)
-scripts/redteam_probe.py  checks RT-01..RT-09 against their declared state (RT-01/RT-02 FIXED, RT-03..RT-09 OPEN; exit 0 = probe matches the doc)
-scripts/cross_check.py  repo self-audit: code ↔ evals ↔ reports ↔ docs (103 checks)
+scripts/redteam_probe.py  checks RT-01..RT-09 against their declared state (8 FIXED, RT-04 PARTIAL; exit 0 = probe matches the doc)
+scripts/cross_check.py  repo self-audit: code ↔ evals ↔ reports ↔ docs (104 checks)
 ```
 
 ## What to revisit first
 
-0. **Caller-side weaknesses** — `docs/RED-TEAM-REVIEW.md`: RT-01 (one-fact verification oracle) and RT-02 (cross-call brute force) are **fixed** (single retry line, 3 failures per account per 24 h lockout). Still open: unverified escalation/dispute, wrong-number suppression, unbounded 2099 callback and supervisor flag, promise stacking, payment-link expiry, output-guard gaps for RT-03..RT-09.
+0. **Caller-side weaknesses** — `docs/RED-TEAM-REVIEW.md`: RT-01, RT-02, RT-03 and RT-05..RT-09 are **fixed** (single retry line + 24 h lockout; unverified escalations marked `verified=0`; 14-day callback cap; 60-day supervisor cap with `supervisor_exception` on the promise row; one open promise per account; `expires_at` +24 h link reused per account; output guard catches spelled-out amounts and due dates). **RT-04 is PARTIAL**: a wrong-number claim is recorded in `wrong_number_claims(status='pending_review')` for human review and the closing line says so, but the auto-suppression threshold (one claim vs N vs second-call confirmation) is P V's product decision. Also for P V: CRM handling of `verified=0` escalations, a per-promise supervisor reviewer/expiry workflow, and payment-page expiry/amount enforcement (outside the repo).
 
-1. **Real-provider latency + Arabic ASR accuracy** — the configured p50 (357.4 ms) sits *just above* the 350 ms bar by construction (90+180+80 = 350 plus ~7 ms code overhead/concurrency jitter); only a real provider measurement can say whether the bar is met, and Arabic ASR quality is assumed nowhere tested. Measure with the real adapters before anything else.
+1. **Real-provider latency + Arabic ASR accuracy** — the configured p50 (356.05 ms) sits *just above* the 350 ms bar by construction (90+180+80 = 350 plus ~6 ms code overhead/concurrency jitter); only a real provider measurement can say whether the bar is met, and Arabic ASR quality is assumed nowhere tested. Measure with the real adapters before anything else.
 2. **Second LLM hop / streaming tokens** — the design folds interpretation and reply into one LLM call per turn; if the real provider streams tokens, first-token time can be captured at token granularity rather than at completion.
 3. **VAD / endpoint tuning on telephony audio** — 500 ms silence endpoint and a fixed RMS threshold are placeholders.
 4. **Template coverage** — extending templates to policy refusals would be easy, but I kept the lever strictly to the 4 named templates so the cost measurement matches the brief.

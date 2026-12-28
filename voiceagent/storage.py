@@ -1,7 +1,7 @@
 """SQLite persistence: data/calls.db.
 
 Tables: calls, turns, waterfalls, tool_calls, promises, payment_links,
-callbacks, escalations, events, verification_attempts.
+callbacks, escalations, events, verification_attempts, wrong_number_claims.
 """
 from __future__ import annotations
 
@@ -68,7 +68,9 @@ CREATE TABLE IF NOT EXISTS promises (
   account_id TEXT,
   date_iso TEXT,
   amount_cents INTEGER,
-  created_at REAL
+  created_at REAL,
+  supervisor_exception INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'open'
 );
 CREATE TABLE IF NOT EXISTS payment_links (
   call_id TEXT PRIMARY KEY,
@@ -76,7 +78,8 @@ CREATE TABLE IF NOT EXISTS payment_links (
   link TEXT,
   channel TEXT,
   language TEXT,
-  created_at REAL
+  created_at REAL,
+  expires_at REAL
 );
 CREATE TABLE IF NOT EXISTS callbacks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -92,7 +95,8 @@ CREATE TABLE IF NOT EXISTS escalations (
   account_id TEXT,
   reason TEXT,
   note TEXT,
-  created_at REAL
+  created_at REAL,
+  verified INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS events (
   call_id TEXT,
@@ -106,7 +110,29 @@ CREATE TABLE IF NOT EXISTS verification_attempts (
   window_started_at REAL NOT NULL,
   last_failed_at REAL
 );
+CREATE TABLE IF NOT EXISTS wrong_number_claims (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id TEXT,
+  call_id TEXT,
+  claimed_at REAL,
+  status TEXT NOT NULL DEFAULT 'pending_review'
+);
 """
+
+# Columns added after the first schema release. SQLite cannot add a column
+# with CREATE TABLE IF NOT EXISTS on an existing file, so ALTER on startup.
+MIGRATIONS: dict[str, list[tuple[str, str]]] = {
+    "promises": [
+        ("supervisor_exception", "INTEGER NOT NULL DEFAULT 0"),
+        ("status", "TEXT NOT NULL DEFAULT 'open'"),
+    ],
+    "payment_links": [
+        ("expires_at", "REAL"),
+    ],
+    "escalations": [
+        ("verified", "INTEGER NOT NULL DEFAULT 0"),
+    ],
+}
 
 
 class Storage:
@@ -118,7 +144,16 @@ class Storage:
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.executescript(SCHEMA)
+            self._migrate()
             self._conn.commit()
+
+    def _migrate(self) -> None:
+        """Add columns introduced after the first schema release (RT-03/06/08)."""
+        for table, columns in MIGRATIONS.items():
+            existing = {r[1] for r in self._conn.execute(f"PRAGMA table_info({table})")}
+            for name, decl in columns:
+                if name not in existing:
+                    self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
 
     def close(self) -> None:
         with self._lock:
@@ -185,23 +220,32 @@ class Storage:
             self._conn.commit()
 
     # -- idempotent promise-to-pay ---------------------------------------
+    _PROMISE_COLS = ("call_id, account_id, date_iso, amount_cents, created_at, "
+                     "supervisor_exception, status")
+
     def insert_promise_if_absent(self, call_id: str, account_id: str, date_iso: str,
-                                  amount_cents: int, created_at: float) -> tuple[dict, bool]:
-        """Insert one promise per call_id; returns (row, created). Idempotent."""
+                                  amount_cents: int, created_at: float,
+                                  supervisor_exception: bool = False) -> tuple[dict, bool]:
+        """Insert one promise per call_id; returns (row, created). Idempotent per call.
+
+        RT-07: one open promise per account is enforced by the tool layer via
+        get_open_promise_for_account; this method keeps the per-call key."""
         with self._lock:
             row = self._conn.execute(
-                "SELECT call_id, account_id, date_iso, amount_cents, created_at FROM promises WHERE call_id=?",
+                f"SELECT {self._PROMISE_COLS} FROM promises WHERE call_id=?",
                 (call_id,),
             ).fetchone()
             if row is not None:
                 return dict(row), False
             self._conn.execute(
-                "INSERT INTO promises(call_id, account_id, date_iso, amount_cents, created_at) VALUES (?,?,?,?,?)",
-                (call_id, account_id, date_iso, amount_cents, created_at),
+                "INSERT INTO promises(call_id, account_id, date_iso, amount_cents, created_at, "
+                "supervisor_exception, status) VALUES (?,?,?,?,?,?,?)",
+                (call_id, account_id, date_iso, amount_cents, created_at,
+                 int(bool(supervisor_exception)), "open"),
             )
             self._conn.commit()
             row = self._conn.execute(
-                "SELECT call_id, account_id, date_iso, amount_cents, created_at FROM promises WHERE call_id=?",
+                f"SELECT {self._PROMISE_COLS} FROM promises WHERE call_id=?",
                 (call_id,),
             ).fetchone()
             return dict(row), True
@@ -209,9 +253,27 @@ class Storage:
     def get_promise(self, call_id: str) -> Optional[dict]:
         with self._lock:
             row = self._conn.execute(
-                "SELECT call_id, account_id, date_iso, amount_cents, created_at FROM promises WHERE call_id=?",
+                f"SELECT {self._PROMISE_COLS} FROM promises WHERE call_id=?",
                 (call_id,),
             ).fetchone()
+            return dict(row) if row else None
+
+    def get_open_promise_for_account(self, account_id: str,
+                                     exclude_call_id: Optional[str] = None) -> Optional[dict]:
+        """RT-07: the account's current open promise, if any."""
+        with self._lock:
+            if exclude_call_id is None:
+                row = self._conn.execute(
+                    f"SELECT {self._PROMISE_COLS} FROM promises "
+                    "WHERE account_id=? AND status='open' ORDER BY created_at ASC LIMIT 1",
+                    (account_id,),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    f"SELECT {self._PROMISE_COLS} FROM promises "
+                    "WHERE account_id=? AND status='open' AND call_id<>? ORDER BY created_at ASC LIMIT 1",
+                    (account_id, exclude_call_id),
+                ).fetchone()
             return dict(row) if row else None
 
     def count_promises(self, call_id: str) -> int:
@@ -219,26 +281,55 @@ class Storage:
             row = self._conn.execute("SELECT COUNT(*) AS n FROM promises WHERE call_id=?", (call_id,)).fetchone()
             return int(row["n"])
 
+    def reset_promises(self) -> None:
+        """Clear promise rows (eval/cost/demo isolation between synthetic calls, RT-07)."""
+        with self._lock:
+            self._conn.execute("DELETE FROM promises")
+            self._conn.commit()
+
     # -- payment links ----------------------------------------------------
+    _LINK_COLS = "call_id, account_id, link, channel, language, created_at, expires_at"
+
     def insert_link_if_absent(self, call_id: str, account_id: str, link: str, channel: str,
-                              language: str, created_at: float) -> tuple[dict, bool]:
+                              language: str, created_at: float,
+                              expires_at: Optional[float] = None) -> tuple[dict, bool]:
         with self._lock:
             row = self._conn.execute(
-                "SELECT call_id, account_id, link, channel, language, created_at FROM payment_links WHERE call_id=?",
+                f"SELECT {self._LINK_COLS} FROM payment_links WHERE call_id=?",
                 (call_id,),
             ).fetchone()
             if row is not None:
                 return dict(row), False
             self._conn.execute(
-                "INSERT INTO payment_links(call_id, account_id, link, channel, language, created_at) VALUES (?,?,?,?,?,?)",
-                (call_id, account_id, link, channel, language, created_at),
+                "INSERT INTO payment_links(call_id, account_id, link, channel, language, created_at, "
+                "expires_at) VALUES (?,?,?,?,?,?,?)",
+                (call_id, account_id, link, channel, language, created_at, expires_at),
             )
             self._conn.commit()
             row = self._conn.execute(
-                "SELECT call_id, account_id, link, channel, language, created_at FROM payment_links WHERE call_id=?",
+                f"SELECT {self._LINK_COLS} FROM payment_links WHERE call_id=?",
                 (call_id,),
             ).fetchone()
             return dict(row), True
+
+    def get_link_for_call(self, call_id: str) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT {self._LINK_COLS} FROM payment_links WHERE call_id=?",
+                (call_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_active_link_for_account(self, account_id: str, now: float) -> Optional[dict]:
+        """RT-08: the account's unexpired link, if one exists (expires_at is epoch seconds)."""
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT {self._LINK_COLS} FROM payment_links "
+                "WHERE account_id=? AND expires_at IS NOT NULL AND expires_at > ? "
+                "ORDER BY created_at DESC LIMIT 1",
+                (account_id, now),
+            ).fetchone()
+            return dict(row) if row else None
 
     # -- callbacks / escalations -----------------------------------------
     def add_callback(self, call_id: str, account_id: str, callback_at: str, reason: str,
@@ -252,11 +343,26 @@ class Storage:
             return int(cur.lastrowid)
 
     def add_escalation(self, call_id: str, account_id: Optional[str], reason: str, note: str,
-                       created_at: float) -> int:
+                       created_at: float, verified: bool = False) -> int:
+        """RT-03: record whether the caller had verified when the escalation was raised."""
         with self._lock:
             cur = self._conn.execute(
-                "INSERT INTO escalations(call_id, account_id, reason, note, created_at) VALUES (?,?,?,?,?)",
-                (call_id, account_id, reason, note, created_at),
+                "INSERT INTO escalations(call_id, account_id, reason, note, created_at, verified) "
+                "VALUES (?,?,?,?,?,?)",
+                (call_id, account_id, reason, note, created_at, int(bool(verified))),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    # -- wrong-number claims (RT-04) --------------------------------------
+    def add_wrong_number_claim(self, call_id: str, account_id: Optional[str], claimed_at: float,
+                               status: str = "pending_review") -> int:
+        """Record a caller's wrong-number claim for human review; no auto-suppression."""
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO wrong_number_claims(account_id, call_id, claimed_at, status) "
+                "VALUES (?,?,?,?)",
+                (account_id, call_id, claimed_at, status),
             )
             self._conn.commit()
             return int(cur.lastrowid)
@@ -320,7 +426,7 @@ class Storage:
 
     def count_rows(self, table: str, call_id: str) -> int:
         assert table in {"turns", "waterfalls", "tool_calls", "promises", "payment_links",
-                         "callbacks", "escalations", "events"}
+                         "callbacks", "escalations", "events", "wrong_number_claims"}
         with self._lock:
             row = self._conn.execute(f"SELECT COUNT(*) AS n FROM {table} WHERE call_id=?", (call_id,)).fetchone()
             return int(row["n"])
@@ -329,7 +435,8 @@ class Storage:
         """Clear per-call tables (used by bench/eval for clean runs)."""
         with self._lock:
             for table in ("calls", "turns", "waterfalls", "tool_calls", "promises", "payment_links",
-                          "callbacks", "escalations", "events", "verification_attempts"):
+                          "callbacks", "escalations", "events", "verification_attempts",
+                          "wrong_number_claims"):
                 self._conn.execute(f"DELETE FROM {table}")
             self._conn.commit()
 

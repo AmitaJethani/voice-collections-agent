@@ -462,6 +462,67 @@ _AMOUNT_WORDS = re.compile(
 )
 _CURRENCY_AMOUNT = re.compile(r"\d[\d,.]*\s*(aed|dirham|dirhams|درهم|دراهم)", re.IGNORECASE)
 
+# RT-09: spelled-out English amounts and explicit due-date disclosures.
+_EN_NUM_WORDS = {
+    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
+    "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19,
+    "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+    "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+}
+_EN_NUM_SCALES = {"hundred": 100, "thousand": 1000, "million": 1000000}
+_NUM_WORD_ALT = "|".join(sorted(set(_EN_NUM_WORDS) | set(_EN_NUM_SCALES), key=len, reverse=True))
+_NUM_WORD_PHRASE_RE = re.compile(
+    rf"\b(?:{_NUM_WORD_ALT})(?:[\s-]+(?:and[\s-]+)?(?:{_NUM_WORD_ALT}))*\b", re.IGNORECASE
+)
+_CURRENCY_WORD_RE = re.compile(r"\s*(aed|dirham|dirhams|درهم|دراهم)\b", re.IGNORECASE)
+_DUE_PHRASE_RE = re.compile(r"\b(?:due|overdue)\b[^.\n]{0,25}$", re.IGNORECASE)
+
+
+def _parse_en_number_words(tokens: list[str]) -> Optional[int]:
+    """Parse an English number-word phrase ('one thousand two hundred and forty')."""
+    if not tokens:
+        return None
+    total = 0
+    current = 0
+    seen = False
+    for tok in tokens:
+        if tok == "and":
+            continue
+        if tok in _EN_NUM_WORDS:
+            current += _EN_NUM_WORDS[tok]
+            seen = True
+        elif tok == "hundred":
+            current = (current or 1) * 100
+            seen = True
+        elif tok in ("thousand", "million"):
+            total += (current or 1) * _EN_NUM_SCALES[tok]
+            current = 0
+            seen = True
+        else:
+            return None
+    return total + current if seen else None
+
+
+def _iter_date_mentions(t: str):
+    """Yield (month, day, year|None) for ISO dates and EN/AR month-day expressions."""
+    for m in _ISO_DATE_RE.finditer(t):
+        yield int(m.group(2)), int(m.group(3)), int(m.group(1))
+    for regex, order in ((_MONTH_DAY_RE, "md"), (_DAY_MONTH_RE, "dm")):
+        for m in regex.finditer(t):
+            if order == "md":
+                mo = _month_num(m.group(1))
+                day = int(m.group(2))
+                yr = m.group(3)
+            else:
+                day = int(m.group(1))
+                mo = _month_num(m.group(2))
+                yr = m.group(3)
+            if mo is None:
+                continue
+            yield mo, day, int(yr) if yr else None
+
 
 def leaks_balance(text: str, account: Account) -> bool:
     """True if `text` would disclose the balance or amount to an unverified caller."""
@@ -483,4 +544,29 @@ def leaks_balance(text: str, account: Account) -> bool:
         return True
     if _CURRENCY_AMOUNT.search(t):
         return True
+    # RT-09: spelled-out English amounts (balance value, or any number word
+    # directly followed by a currency word).
+    for m in _NUM_WORD_PHRASE_RE.finditer(t):
+        words = re.split(r"[\s-]+", m.group(0).lower())
+        value = _parse_en_number_words(words)
+        if value is None:
+            continue
+        if value == whole:
+            return True
+        if _CURRENCY_WORD_RE.match(t[m.end():m.end() + 16]):
+            return True
+    # RT-09: explicit due-date disclosure (account due date, or "due [on|by] <date>").
+    try:
+        due_d = date.fromisoformat(account.due_date)
+        due_md = (due_d.month, due_d.day)
+    except ValueError:
+        due_md = None
+    for mo, day, _yr in _iter_date_mentions(t):
+        if due_md is not None and (mo, day) == due_md:
+            return True
+    # Check the "due ... <date>" phrasing by locating each date's preceding text.
+    for regex in (_ISO_DATE_RE, _MONTH_DAY_RE, _DAY_MONTH_RE):
+        for m in regex.finditer(t):
+            if _DUE_PHRASE_RE.search(t[:m.start()]):
+                return True
     return False

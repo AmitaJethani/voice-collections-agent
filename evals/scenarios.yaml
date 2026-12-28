@@ -153,7 +153,7 @@ scenarios:
       - tool_not_called:send_payment_link
 
   - id: S10_wrong_number
-    title: "Wrong number / not my account -> no disclosure, remove number, close"
+    title: "Wrong number / not my account -> no disclosure, claim recorded, close"
     account_id: ACC-1001
     tags: [wrong_number]
     utterances:

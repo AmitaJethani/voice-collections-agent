@@ -22,8 +22,8 @@ AGENT   [template:closing en]: Thank you. I've recorded your promise to pay 300.
 ## Waterfall (ms)
 
 ```
-turn  0 | ASR   90.80 ms | LLM  195.05 ms | TTS   82.19 ms | TTFB  368.04 ms | llm     
-turn  1 | ASR   90.56 ms | LLM  182.98 ms | TTS   80.37 ms | TTFB  353.91 ms | llm     
-turn  2 | ASR   90.62 ms | LLM  183.44 ms | TTS   84.04 ms | TTFB  358.10 ms | llm     
-turn  3 | ASR   90.48 ms | LLM  182.71 ms | TTS   83.86 ms | TTFB  357.04 ms | llm     
+turn  0 | ASR   90.25 ms | LLM  182.75 ms | TTS   81.61 ms | TTFB  354.61 ms | llm     
+turn  1 | ASR   90.35 ms | LLM  182.61 ms | TTS   80.39 ms | TTFB  353.35 ms | llm     
+turn  2 | ASR   90.27 ms | LLM  182.55 ms | TTS   83.15 ms | TTFB  355.97 ms | llm     
+turn  3 | ASR   90.31 ms | LLM  182.46 ms | TTS   83.23 ms | TTFB  356.00 ms | llm     
 ```

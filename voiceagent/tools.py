@@ -13,10 +13,11 @@ import json
 import re
 import time
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Callable, Optional
 
 from . import policy
+from .config import CALLBACK_MAX_DAYS, PAYMENT_LINK_TTL_S
 from .models import Account, ToolCallRecord
 from .storage import Storage
 
@@ -225,12 +226,21 @@ class ToolRegistry:
     def _send_payment_link(self, ctx: ToolContext, args: dict, t0: float) -> ToolResult:
         channel = args.get("channel", "sms")
         language = args.get("language", ctx.language)
-        link = f"https://pay.example.test/l/{ctx.call_id}"
-        row, created = ctx.storage.insert_link_if_absent(
-            ctx.call_id, ctx.account.account_id, link, channel, language, ctx.clock()
-        )
+        now = ctx.clock()
+        # 1. retried tool call for this call replays the same row
+        row = ctx.storage.get_link_for_call(ctx.call_id)
+        created = False
+        if row is None:
+            # 2. RT-08: one active link per account — reuse an unexpired one
+            row = ctx.storage.get_active_link_for_account(ctx.account.account_id, now)
+        if row is None:
+            link = f"https://pay.example.test/l/{ctx.call_id}"
+            row, created = ctx.storage.insert_link_if_absent(
+                ctx.call_id, ctx.account.account_id, link, channel, language, now,
+                expires_at=now + PAYMENT_LINK_TTL_S,
+            )
         data = {"link": row["link"], "channel": row["channel"], "language": row["language"],
-                "already_sent": not created}
+                "already_sent": not created, "expires_at": row.get("expires_at")}
         return self._finish(ctx, "send_payment_link", args, t0, True, data, None)
 
     def _schedule_callback(self, ctx: ToolContext, args: dict, t0: float) -> ToolResult:
@@ -241,6 +251,15 @@ class ToolRegistry:
             return self._finish(ctx, "schedule_callback", args, t0, False, {},
                                 {"code": "callback_in_past", "field": "callback_at",
                                  "message": "callback must be on or after the call date"})
+        max_cb = call_d + timedelta(days=CALLBACK_MAX_DAYS)
+        if when.date() > max_cb:
+            return self._finish(
+                ctx, "schedule_callback", args, t0, False, {},
+                {"code": "callback_too_far", "field": "callback_at",
+                 "message": f"callback must be on or before {max_cb.isoformat()} "
+                            f"({CALLBACK_MAX_DAYS} days from the call date)",
+                 "details": {"max_callback_date": max_cb.isoformat()}},
+            )
         reason = args.get("reason", "callback")
         cb_id = ctx.storage.add_callback(ctx.call_id, ctx.account.account_id,
                                          when.strftime("%Y-%m-%dT%H:%M"), reason, ctx.clock())
@@ -251,11 +270,23 @@ class ToolRegistry:
         account_id = args.get("account_id", ctx.account.account_id)
         reason = args["reason"]
         note = args.get("note", "")
-        esc_id = ctx.storage.add_escalation(ctx.call_id, account_id, reason, note, ctx.clock())
-        data = {"escalation_id": esc_id, "reason": reason, "account_id": account_id}
+        # RT-03: record whether the caller was verified when the escalation was raised.
+        esc_id = ctx.storage.add_escalation(ctx.call_id, account_id, reason, note, ctx.clock(),
+                                            verified=ctx.verified)
+        data = {"escalation_id": esc_id, "reason": reason, "account_id": account_id,
+                "verified": ctx.verified}
         return self._finish(ctx, "escalate_to_human", args, t0, True, data, None)
 
     def _log_promise(self, ctx: ToolContext, args: dict, t0: float) -> ToolResult:
+        # 1. Per-call idempotency (RT-07): a retried tool call replays the row.
+        existing = ctx.storage.get_promise(ctx.call_id)
+        if existing is not None:
+            data = {
+                "promise": existing,
+                "idempotent_replay": True,
+                "supervisor_exception": bool(existing.get("supervisor_exception")),
+            }
+            return self._finish(ctx, "log_promise_to_pay", args, t0, True, data, None)
         verdict = policy.check_ptp_policy(
             ctx.account, args["amount_cents"], args["date"], ctx.call_date
         )
@@ -272,8 +303,24 @@ class ToolRegistry:
                     },
                 },
             )
+        # 2. RT-07: one open promise per account — reject a second call's promise.
+        open_promise = ctx.storage.get_open_promise_for_account(
+            ctx.account.account_id, exclude_call_id=ctx.call_id
+        )
+        if open_promise is not None:
+            return self._finish(
+                ctx, "log_promise_to_pay", args, t0, False, {},
+                {"code": "open_promise_exists",
+                 "message": "account already has an open promise-to-pay; one open promise per account",
+                 "details": {
+                     "existing_call_id": open_promise["call_id"],
+                     "existing_date": open_promise["date_iso"],
+                     "existing_amount_cents": open_promise["amount_cents"],
+                 }},
+            )
         row, created = ctx.storage.insert_promise_if_absent(
-            ctx.call_id, ctx.account.account_id, args["date"], args["amount_cents"], ctx.clock()
+            ctx.call_id, ctx.account.account_id, args["date"], args["amount_cents"], ctx.clock(),
+            supervisor_exception=verdict.supervisor_exception,
         )
         data = {
             "promise": row,

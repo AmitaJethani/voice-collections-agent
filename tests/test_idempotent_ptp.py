@@ -22,13 +22,22 @@ def test_promise_tool_idempotent_per_call(storage):
     assert r1.data["promise"]["call_id"] == r2.data["promise"]["call_id"] == "c-1"
     assert storage.count_promises("c-1") == 1
 
-    # a different call gets its own promise row
+    # RT-07: a different call on the same account is refused while the open
+    # promise exists; another account is unaffected.
     ctx2 = ToolContext(call_id="c-2", account=acc, verified=True, call_date=CALL_DATE,
                        language="en", storage=storage)
     r3 = reg.execute("log_promise_to_pay", args, ctx2)
-    assert r3.ok and r3.data["idempotent_replay"] is False
-    assert storage.count_promises("c-2") == 1
+    assert r3.ok is False and r3.error["code"] == "open_promise_exists"
+    assert storage.count_promises("c-2") == 0
     assert storage.count_promises("c-1") == 1
+
+    acc2 = get_account("ACC-1002")
+    ctx3 = ToolContext(call_id="c-3", account=acc2, verified=True, call_date=CALL_DATE,
+                       language="en", storage=storage)
+    r4 = reg.execute("log_promise_to_pay",
+                     {"account_id": "ACC-1002", "date": "2027-01-05", "amount_cents": 30000}, ctx3)
+    assert r4.ok is True and r4.data["idempotent_replay"] is False
+    assert storage.count_promises("c-3") == 1
 
 
 def test_agent_retry_creates_single_promise_row(storage):

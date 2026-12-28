@@ -30,6 +30,20 @@ VERIFICATION_MAX_FAILS_PER_CALL = 2
 VERIFICATION_LOCKOUT_MAX_FAILS = 3
 VERIFICATION_LOCKOUT_WINDOW_S = 24 * 60 * 60
 
+# Callback scheduling limit (RT-05): a callback more than N days from the call
+# date is refused with a policy-style spoken refusal (error code callback_too_far).
+CALLBACK_MAX_DAYS = 14
+
+# Supervisor exception cap (RT-06): the flag may waive the 14-day PTP cap and
+# the 20% floor only up to N days from the call date; every exception is
+# recorded on the promise row (supervisor_exception=1), never the balance ceiling.
+SUPERVISOR_MAX_DAYS = 60
+
+# Payment link validity (RT-08): matches the spoken "valid for 24 hours" line.
+# One active (unexpired) link per account; a second call inside the window
+# reuses it, an expired link is replaced.
+PAYMENT_LINK_TTL_S = 24 * 60 * 60
+
 
 @dataclass(frozen=True)
 class LatencyConfig:

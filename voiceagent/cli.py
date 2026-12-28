@@ -74,6 +74,9 @@ def cmd_call(args) -> int:
         return 2
     cfg = EngineConfig(mode=args.mode, latency=LatencyConfig(), use_templates=True,
                        call_id=f"demo-{sc.id}-{args.mode}")
+    # Isolated synthetic demo call: an earlier open promise on the account
+    # (RT-07) must not block replaying this scenario on the same database.
+    storage.reset_promises()
 
     async def go():
         from .engine import run_barge_in_call

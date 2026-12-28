@@ -22,7 +22,7 @@ Everything in `reports/` is produced by code in this repo. This file defines wha
 
 The two modes are written to separate report sections and separate folders: `reports/latency/configured/call-XX.json` and `reports/latency/local/call-XX.json` (plus `summary.json` per mode with every turn row).
 
-Benchmark scenario (`bench.py:_bench_scenario`): a mixed call — one wrong verification attempt (a zero-LLM template turn), then verify → balance → link → PTP (four LLM-call turns). 5 caller turns × 50 calls = 250 turns per mode (200 LLM, 50 template). Each benchmark call gets its own throwaway SQLite file (and each eval/cost scenario clears the account's verification-attempt state between runs), because the per-account 24 h verification lockout (RT-02) persists across calls and would otherwise lock `ACC-1001` mid-run.
+Benchmark scenario (`bench.py:_bench_scenario`): a mixed call — one wrong verification attempt (a zero-LLM template turn), then verify → balance → link → PTP (four LLM-call turns). 5 caller turns × 50 calls = 250 turns per mode (200 LLM, 50 template). Each benchmark call gets its own throwaway SQLite file (and each eval/cost scenario clears the account's verification-attempt state and open promises between runs), because the per-account 24 h verification lockout (RT-02) and the one-open-promise-per-account rule (RT-07) persist across calls and would otherwise change later scenarios' outcomes.
 
 Percentiles: linear interpolation (same convention as numpy): `rank = q/100 * (n−1)`.
 
@@ -33,7 +33,7 @@ python -m voiceagent eval                  # 25 scenarios -> reports/eval-scorec
 python -m voiceagent bench --n 50          # both modes -> reports/latency.md + reports/latency/<mode>/call-XX.json (9 s)
 python -m voiceagent cost                  # lever ON/OFF over 25 scenarios -> reports/cost.md
 python -m voiceagent call --scenario S01_happy_path   # transcript + waterfall -> reports/demo-S01_happy_path.md
-pytest -q                                  # 43 tests
+pytest -q                                  # 46 tests
 python scripts/smoke_ws.py                 # loopback WS /ws/call smoke test
 python scripts/smoke_ws.py --barge-in      # same, caller talks over the greeting (realtime pacing)
 python scripts/cross_check.py              # repo self-audit: code <-> evals <-> reports <-> docs
@@ -47,9 +47,10 @@ python scripts/cross_check.py              # repo self-audit: code <-> evals <->
 | `turns` | call_id, turn_index, role (caller/agent/system), text, ts, template, language, ignored |
 | `waterfalls` | call_id, turn_index, vad_end_of_speech, asr_final, llm_first_token, tts_first_audio_sent, template, barge_in |
 | `tool_calls` | call_id, seq, ts, name, args_json, ok, error_code, result_json, latency_ms |
-| `promises` | **call_id PRIMARY KEY** (idempotent per call), account_id, date_iso, amount_cents, created_at |
-| `payment_links` | call_id PRIMARY KEY, link, channel, language, created_at |
-| `callbacks`, `escalations` | autoincrement ids with call_id, account_id, details, created_at |
+| `promises` | **call_id PRIMARY KEY** (idempotent per call), account_id, date_iso, amount_cents, created_at, supervisor_exception (RT-06), status (`open`; one open promise per account, RT-07) |
+| `payment_links` | call_id PRIMARY KEY, link, channel, language, created_at, expires_at (epoch +24 h, RT-08; one active link per account) |
+| `callbacks`, `escalations` | autoincrement ids with call_id, account_id, details, created_at; `escalations.verified` records the caller's verification state (RT-03) |
+| `wrong_number_claims` | id, account_id, call_id, claimed_at, status (`pending_review`; RT-04 — review lead, no auto-suppression) |
 | `events` | call_id, ts, kind (verified, verification_failed_attempt, guard_blocked_disclosure, policy_rejected, tool_failed, ptp_logged, ptp_retry, escalated, hostile, silence, closed…), detail |
 | `verification_attempts` | **account_id PRIMARY KEY**, fail_count, window_started_at, last_failed_at — cross-call verification lockout (RT-02): 3 failures per account per 24 h, cleared on successful verification |
 

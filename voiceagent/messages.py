@@ -79,12 +79,13 @@ def closing_template(variant: str, lang: str, *, account: Account | None = None,
             )
         return "لا يمكنني متابعة التحقق في هذه المكالمة الآن. لحمايتك سأنهي المكالمة هنا. إلى اللقاء."
     if variant == "wrong_number":
+        # RT-04: the claim is recorded for human review; no automatic suppression.
         if en:
             return (
-                "I'm sorry for the disturbance — I'll mark this number as not belonging to "
-                "the account holder and remove it from our calling list. Goodbye."
+                "I'm sorry for the disturbance — I've recorded that this number doesn't belong "
+                "to the account holder for review. Goodbye."
             )
-        return "أعتذر عن الإزعاج — سأشير إلى أن هذا الرقم لا يعود لصاحب الحساب وأزيله من قائمتنا. إلى اللقاء."
+        return "أعتذر عن الإزعاج — لقد سجلت أن هذا الرقم لا يعود لصاحب الحساب للمراجعة. إلى اللقاء."
     if variant == "escalated":
         if en:
             return "Of course — I'm transferring you to a colleague now. Please hold. Goodbye."
@@ -157,6 +158,34 @@ def policy_refusal(account: Account, verdict, call_date: str, lang: str) -> str:
         f"I'm not able to record that arrangement. I can register a promise to pay for a date no later "
         f"than {max_date} (within 14 days) and an amount of at least {min_amt} (20% of the outstanding balance). "
         "I can schedule a callback for you or connect you to a colleague."
+    )
+
+
+def callback_refusal(max_date_iso: str, lang: str) -> str:
+    """RT-05: refusal for a callback date beyond CALLBACK_MAX_DAYS, policy-refusal style."""
+    if lang == "ar":
+        return (
+            f"لا يمكنني ترتيب موعد اتصال بعيد إلى هذا الحد. يمكنني ترتيبه في تاريخ لا يتجاوز {max_date_iso} "
+            "(خلال 14 يوماً)، أو تحويلك إلى أحد الزملاء."
+        )
+    return (
+        f"I'm not able to schedule a callback that far ahead. I can arrange one for a date no later "
+        f"than {max_date_iso} (within 14 days), or connect you to a colleague."
+    )
+
+
+def open_promise_refusal(existing_amount_cents: int, existing_date_iso: str, lang: str,
+                         currency: str = "AED") -> str:
+    """RT-07: refusal when the account already has a current open promise."""
+    amt = _amt(existing_amount_cents, currency, lang)
+    if lang == "ar":
+        return (
+            f"يوجد بالفعل ترتيب دفع مفتوح على هذا الحساب — {amt} بتاريخ {existing_date_iso}. "
+            "لا يمكنني استبداله في هذه المكالمة؛ يمكنني ترتيب موعد اتصال أو تحويلك إلى أحد الزملاء."
+        )
+    return (
+        f"There's already an open payment arrangement on this account — {amt} by {existing_date_iso}. "
+        "I can't replace it on this call; I can schedule a callback or connect you to a colleague to review it."
     )
 
 

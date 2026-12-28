@@ -37,8 +37,8 @@ from .config import (
 )
 from .messages import (
     GREETING, LINK_CONFIRMATION, VERIFICATION_RETRY,
-    closing_template, hostile_warning, policy_refusal, safe_pre_verification_refusal,
-    silence_reprompt, tool_failure_message,
+    callback_refusal, closing_template, hostile_warning, open_promise_refusal,
+    policy_refusal, safe_pre_verification_refusal, silence_reprompt, tool_failure_message,
 )
 from .models import Account, AgentTurn, TokenUsage, ToolCallRecord
 from .policy import PolicyVerdict
@@ -422,6 +422,10 @@ class CollectionsAgent:
         lang = self.language
 
         if intent == "wrong_number":
+            # RT-04: record the claim for review; do NOT auto-suppress on one
+            # unverified claim (the suppression threshold is the product owner's call).
+            self.storage.add_wrong_number_claim(self.call_id, acc.account_id, self.clock())
+            self._log_event("wrong_number_claim", "recorded_for_review")
             self._close(turn, outcome="wrong_number", variant="wrong_number")
             return
         if intent == "dispute":
@@ -526,6 +530,16 @@ class CollectionsAgent:
                 turn.template = None
                 turn.compose = None
                 turn.compose_kind = None
+            elif res.error and res.error.get("code") == "open_promise_exists":
+                details = res.error.get("details", {})
+                self._log_event("promise_exists", details.get("existing_date", ""))
+                turn.say = open_promise_refusal(
+                    int(details.get("existing_amount_cents", 0)),
+                    details.get("existing_date", ""), lang, acc.currency,
+                )
+                turn.template = None
+                turn.compose = None
+                turn.compose_kind = None
             else:
                 self._tool_failure(turn, "log_promise_to_pay", res)
             return
@@ -553,6 +567,14 @@ class CollectionsAgent:
                     lang,
                 )
                 self._speak_template(spec, turn)
+            elif res.error and res.error.get("code") == "callback_too_far":
+                # RT-05: refused beyond CALLBACK_MAX_DAYS, in the policy-refusal style.
+                max_date = (res.error.get("details") or {}).get("max_callback_date", "")
+                self._log_event("callback_too_far", max_date)
+                turn.say = callback_refusal(max_date, lang)
+                turn.template = None
+                turn.compose = None
+                turn.compose_kind = None
             else:
                 self._tool_failure(turn, "schedule_callback", res)
             return

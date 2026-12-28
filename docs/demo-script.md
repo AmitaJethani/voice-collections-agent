@@ -46,8 +46,8 @@ python -m voiceagent bench --n 50
 ```
 
 Open `reports/latency.md` and point at the two separate sections:
-- `configured`: p50 TTFB 356.36 ms all turns; LLM turns 357.40 ms; zero-LLM template turns 173.19 ms. "This is the configured budget (90+180+80 = 350 ms) plus ~7 ms of our code; it is not a Deepgram/OpenAI/ElevenLabs measurement."
-- `local`: p50 1.38 ms, p95 2.84 ms — "only our code, no sleeps, simulate providers."
+- `configured`: p50 TTFB 355.30 ms all turns; LLM turns 356.05 ms; zero-LLM template turns 174.50 ms. "This is the configured budget (90+180+80 = 350 ms) plus ~6 ms of our code; it is not a Deepgram/OpenAI/ElevenLabs measurement."
+- `local`: p50 2.28 ms, p95 3.70 ms — "only our code, no sleeps, simulate providers."
 - Per-call JSON exists at `reports/latency/configured/call-00.json` … `call-49.json`.
 
 ## 5. Cost lever (60 s)
@@ -71,7 +71,7 @@ Smoke test sends 320-byte 8 kHz PCM16 frames, gets back agent audio frames + JSO
 
 ## Questions to expect (honest answers)
 
-- **"Is 350 ms measured?"** No — 350 ms is the configured hop sum (90+180+80); the measured configured p50 is 357.40 ms including ~7 ms of our code. Real providers are NOT TESTED; the real adapters exist and read env keys.
+- **"Is 350 ms measured?"** No — 350 ms is the configured hop sum (90+180+80); the measured configured p50 is 356.05 ms including ~6 ms of our code. Real providers are NOT TESTED; the real adapters exist and read env keys.
 - **"Does Arabic work with real ASR?"** NOT TESTED. Scripted Arabic text flows through the same state machine; `simulate` NLU is keyword-based; real Arabic ASR accuracy would need measurement.
 - **"What's the first thing you'd revisit?"** Real-provider latency and Arabic ASR accuracy; the configured p50 already sits just above the bar by construction.
 - **"Why not multi-agent?"** Every extra LLM hop is in the TTFB budget; hard rules belong in code; see ADR-001.

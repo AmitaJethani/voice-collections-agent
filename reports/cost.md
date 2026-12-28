@@ -20,16 +20,16 @@ Templates (ADR-003): greeting, verification prompt, link confirmation, closing. 
 | Per call (avg over 25 scenarios) | Before (lever OFF) | After (lever ON) | Saved |
 |---|---|---|---|
 | LLM input tokens | 7057.9 | 3862.4 | 3195.5 |
-| LLM output tokens | 199.1 | 97.0 | 102.1 |
-| **Total LLM tokens** | **7257.0** | **3959.4** | **3297.6** |
+| LLM output tokens | 198.9 | 97.0 | 101.9 |
+| **Total LLM tokens** | **7256.8** | **3959.4** | **3297.4** |
 | LLM calls | 4.04 | 2.88 | 1.16 |
 | Template turns | 0.00 | 2.48 | — |
-| LLM cost (USD) | $0.001178 | $0.000638 | $0.000541 |
-| ASR cost (USD, illustrative) | $0.002305 | $0.002305 | $0.000000 |
-| TTS cost (USD, illustrative) | $0.018425 | $0.018425 | $0.000000 |
-| **Total cost per call (USD)** | **$0.021908** | **$0.021368** | **$0.000541** |
+| LLM cost (USD) | $0.001178 | $0.000638 | $0.000540 |
+| ASR cost (USD, illustrative) | $0.002303 | $0.002303 | $0.000000 |
+| TTS cost (USD, illustrative) | $0.018403 | $0.018403 | $0.000000 |
+| **Total cost per call (USD)** | **$0.021884** | **$0.021344** | **$0.000540** |
 
-Headline: the template lever avoids **3297.6 LLM tokens/call (45.4% of LLM tokens) and 1.16 LLM calls/call**, a total cost reduction of **2.5%** per call under the illustrative price table.
+Headline: the template lever avoids **3297.4 LLM tokens/call (45.4% of LLM tokens) and 1.16 LLM calls/call**, a total cost reduction of **2.5%** per call under the illustrative price table.
 
 ## Savings by template kind (lever OFF run, tokens that the lever avoids)
 
@@ -38,8 +38,8 @@ Headline: the template lever avoids **3297.6 LLM tokens/call (45.4% of LLM token
 | greeting | 25 | 28700 | 1286 | 29986 |
 | verification_prompt | 3 | 3647 | 90 | 3737 |
 | link_confirmation | 9 | 25243 | 472 | 25715 |
-| closing | 25 | 68460 | 1208 | 69668 |
-| **Total** | 62 | 126050 | 3056 | 129106 |
+| closing | 25 | 68460 | 1204 | 69664 |
+| **Total** | 62 | 126050 | 3052 | 129102 |
 
 ## Limitations
 
@@ -62,7 +62,7 @@ Headline: the template lever avoids **3297.6 LLM tokens/call (45.4% of LLM token
 | S07_verification_retry_then_decline | 6600 | 2747 | 0.001072 | 0.000444 |
 | S08_balance_before_verification_guard | 9670 | 5523 | 0.001563 | 0.000884 |
 | S09_silence_timeout | 4956 | 2476 | 0.000810 | 0.000396 |
-| S10_wrong_number | 3695 | 1233 | 0.000598 | 0.000187 |
+| S10_wrong_number | 3691 | 1233 | 0.000595 | 0.000187 |
 | S11_dispute_to_handoff | 5238 | 2679 | 0.000859 | 0.000441 |
 | S12_hostile_caller | 6761 | 4123 | 0.001120 | 0.000680 |
 | S13_arabic_only_happy | 9420 | 5402 | 0.001506 | 0.000861 |
