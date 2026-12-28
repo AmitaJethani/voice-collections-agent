@@ -136,6 +136,7 @@ Savings by template kind over 25 calls: greeting 29,986 tokens, verification_pro
 - `docs/adr/ADR-003-template-short-circuit.md` — templates for 4 deterministic turns; measured lever.
 - `docs/measurement.md` — clocks, definitions, how to reproduce, what a real measurement would need.
 - `docs/SYSTEM-DESIGN-REVIEW.md` — the system-design review: what breaks at scale and the scaled design (stateful process, SQLite single writer, missing deadlines, auth, observability).
+- `docs/FOLLOW-UPS.md` — every open follow-up path after the red-team fixes: 26 items in four groups (product decisions for P V, code-ready offers, system-design backlog SD-01..SD-12, validation gaps).
 - `docs/RED-TEAM-REVIEW.md` — caller-side attack paths: verification oracle, unverified dispute/wrong-number, 2099 callback, supervisor-flag loophole, promise stacking, link expiry, output guard (RT-01..RT-09; RT-01/RT-02/RT-03/RT-05..RT-09 fixed and pinned to the secure behaviour, RT-04 PARTIAL — claim recorded for review, auto-suppression threshold awaits P V).
 - `docs/demo-script.md` — 6-minute walkthrough and talking points.
 
@@ -158,7 +159,7 @@ voiceagent/
 evals/scenarios.yaml    25 scenarios
 tests/                  46 tests (state machine, policy, barge-in, idempotent PTP, latency math, red-team)
 reports/                eval-scorecard.md · latency.md · cost.md · demo-S01_happy_path.md · latency/<mode>/call-XX.json
-docs/                   ADR-001..003 · measurement.md · demo-script.md · SYSTEM-DESIGN-REVIEW.md · RED-TEAM-REVIEW.md
+docs/                   ADR-001..003 · measurement.md · demo-script.md · SYSTEM-DESIGN-REVIEW.md · RED-TEAM-REVIEW.md · FOLLOW-UPS.md
 scripts/smoke_ws.py     loopback WebSocket smoke test (normal + --barge-in)
 scripts/redteam_probe.py  checks RT-01..RT-09 against their declared state (8 FIXED, RT-04 PARTIAL; exit 0 = probe matches the doc)
 scripts/cross_check.py  repo self-audit: code ↔ evals ↔ reports ↔ docs (104 checks)
@@ -167,6 +168,7 @@ scripts/cross_check.py  repo self-audit: code ↔ evals ↔ reports ↔ docs (10
 ## What to revisit first
 
 0. **Caller-side weaknesses** — `docs/RED-TEAM-REVIEW.md`: RT-01, RT-02, RT-03 and RT-05..RT-09 are **fixed** (single retry line + 24 h lockout; unverified escalations marked `verified=0`; 14-day callback cap; 60-day supervisor cap with `supervisor_exception` on the promise row; one open promise per account; `expires_at` +24 h link reused per account; output guard catches spelled-out amounts and due dates). **RT-04 is PARTIAL**: a wrong-number claim is recorded in `wrong_number_claims(status='pending_review')` for human review and the closing line says so, but the auto-suppression threshold (one claim vs N vs second-call confirmation) is P V's product decision. Also for P V: CRM handling of `verified=0` escalations, a per-promise supervisor reviewer/expiry workflow, and payment-page expiry/amount enforcement (outside the repo).
+The full list of open follow-up paths (26 items across product decisions, code offers, the system-design backlog and validation gaps) is in `docs/FOLLOW-UPS.md`.
 
 1. **Real-provider latency + Arabic ASR accuracy** — the configured p50 (356.05 ms) sits *just above* the 350 ms bar by construction (90+180+80 = 350 plus ~6 ms code overhead/concurrency jitter); only a real provider measurement can say whether the bar is met, and Arabic ASR quality is assumed nowhere tested. Measure with the real adapters before anything else.
 2. **Second LLM hop / streaming tokens** — the design folds interpretation and reply into one LLM call per turn; if the real provider streams tokens, first-token time can be captured at token granularity rather than at completion.

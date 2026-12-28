@@ -203,6 +203,8 @@ python -m pytest -q tests/test_redteam.py
 
 ## What remains for P V (product decisions)
 
+*(The full inventory of open follow-up paths — these product decisions plus the code-ready offers, the system-design backlog and the NOT TESTED validation gaps — is in `docs/FOLLOW-UPS.md`.)*
+
 1. **RT-04 auto-suppression threshold.** One unverified "wrong number" claim writes a `wrong_number_claims` row (`status='pending_review'`) and does not suppress anything. Decide what turns a claim into suppression: one claim, N claims, or a second call/confirmation — and whether a verified caller's claim differs. The wording now says "recorded … for review", matching what the bot actually does.
 2. **RT-03 / CRM contract for `verified=0` escalations.** Escalation before verification is intended (S23) and the row now carries the caller's verification state. Decide whether an unverified dispute/human request may change account state downstream or must be re-verified by the human first.
 3. **RT-06 supervisor exception as a reviewed decision.** The flag is still an account-level boolean; it is now capped at 60 days and each exception is persisted on the promise row (`promises.supervisor_exception=1`). A per-promise reviewer, reason and expiry workflow is a product/ops decision.
