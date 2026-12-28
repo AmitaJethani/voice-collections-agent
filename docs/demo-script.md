@@ -56,7 +56,7 @@ Open `reports/latency.md` and point at the two separate sections:
 python -m voiceagent cost
 ```
 
-Open `reports/cost.md`: before 7,260 tokens/call and 4.04 LLM calls; after 3,961 tokens and 2.88 calls — **3,299 tokens avoided per call (45.4% of LLM tokens)**. Per-kind table: greeting 29,986; verification_prompt 3,758; link_confirmation 25,725; closing 69,702 over 25 calls. Say the caveat: prices are illustrative, token counts approximate, TTS dominates total cost so the total-cost saving is 2.5% — the lever is an LLM lever.
+Open `reports/cost.md`: before 7,257 tokens/call and 4.04 LLM calls; after 3,959 tokens and 2.88 calls — **3,298 tokens avoided per call (45.4% of LLM tokens)**. Per-kind table: greeting 29,986; verification_prompt 3,737; link_confirmation 25,715; closing 69,668 over 25 calls. Say the caveat: prices are illustrative, token counts approximate, TTS dominates total cost so the total-cost saving is 2.5% — the lever is an LLM lever.
 
 ## 6. If they ask to see it stream (optional, 60 s)
 

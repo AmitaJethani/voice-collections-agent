@@ -19,27 +19,27 @@ Templates (ADR-003): greeting, verification prompt, link confirmation, closing. 
 
 | Per call (avg over 25 scenarios) | Before (lever OFF) | After (lever ON) | Saved |
 |---|---|---|---|
-| LLM input tokens | 7060.2 | 3863.6 | 3196.5 |
-| LLM output tokens | 199.9 | 97.0 | 102.9 |
-| **Total LLM tokens** | **7260.1** | **3960.6** | **3299.4** |
+| LLM input tokens | 7057.9 | 3862.4 | 3195.5 |
+| LLM output tokens | 199.1 | 97.0 | 102.1 |
+| **Total LLM tokens** | **7257.0** | **3959.4** | **3297.6** |
 | LLM calls | 4.04 | 2.88 | 1.16 |
 | Template turns | 0.00 | 2.48 | — |
-| LLM cost (USD) | $0.001179 | $0.000638 | $0.000541 |
-| ASR cost (USD, illustrative) | $0.002313 | $0.002313 | $0.000000 |
-| TTS cost (USD, illustrative) | $0.018493 | $0.018493 | $0.000000 |
-| **Total cost per call (USD)** | **$0.021986** | **$0.021444** | **$0.000541** |
+| LLM cost (USD) | $0.001178 | $0.000638 | $0.000541 |
+| ASR cost (USD, illustrative) | $0.002305 | $0.002305 | $0.000000 |
+| TTS cost (USD, illustrative) | $0.018425 | $0.018425 | $0.000000 |
+| **Total cost per call (USD)** | **$0.021908** | **$0.021368** | **$0.000541** |
 
-Headline: the template lever avoids **3299.4 LLM tokens/call (45.4% of LLM tokens) and 1.16 LLM calls/call**, a total cost reduction of **2.5%** per call under the illustrative price table.
+Headline: the template lever avoids **3297.6 LLM tokens/call (45.4% of LLM tokens) and 1.16 LLM calls/call**, a total cost reduction of **2.5%** per call under the illustrative price table.
 
 ## Savings by template kind (lever OFF run, tokens that the lever avoids)
 
 | Template kind | Turns (over 25 calls) | Input tokens | Output tokens | Total |
 |---|---|---|---|---|
 | greeting | 25 | 28700 | 1286 | 29986 |
-| verification_prompt | 3 | 3647 | 111 | 3758 |
-| link_confirmation | 9 | 25253 | 472 | 25725 |
-| closing | 25 | 68494 | 1208 | 69702 |
-| **Total** | 62 | 126094 | 3077 | 129171 |
+| verification_prompt | 3 | 3647 | 90 | 3737 |
+| link_confirmation | 9 | 25243 | 472 | 25715 |
+| closing | 25 | 68460 | 1208 | 69668 |
+| **Total** | 62 | 126050 | 3056 | 129106 |
 
 ## Limitations
 
@@ -58,8 +58,8 @@ Headline: the template lever avoids **3299.4 LLM tokens/call (45.4% of LLM token
 | S03_ptp_date_out_of_policy | 6820 | 4126 | 0.001103 | 0.000658 |
 | S04_ptp_amount_below_20pct_then_human | 6795 | 4121 | 0.001094 | 0.000659 |
 | S05_supervisor_exception | 5223 | 2651 | 0.000858 | 0.000430 |
-| S06_verification_fail_twice | 3756 | 0 | 0.000618 | 0.000000 |
-| S07_verification_retry_then_decline | 6632 | 2763 | 0.001081 | 0.000446 |
+| S06_verification_fail_twice | 3740 | 0 | 0.000612 | 0.000000 |
+| S07_verification_retry_then_decline | 6600 | 2747 | 0.001072 | 0.000444 |
 | S08_balance_before_verification_guard | 9670 | 5523 | 0.001563 | 0.000884 |
 | S09_silence_timeout | 4956 | 2476 | 0.000810 | 0.000396 |
 | S10_wrong_number | 3695 | 1233 | 0.000598 | 0.000187 |
@@ -76,5 +76,5 @@ Headline: the template lever avoids **3299.4 LLM tokens/call (45.4% of LLM token
 | S21_tool_failure_ptp_log | 6722 | 4080 | 0.001088 | 0.000652 |
 | S22_ptp_idempotent_retry | 5233 | 2657 | 0.000861 | 0.000432 |
 | S23_human_requested_before_verify | 3698 | 1247 | 0.000591 | 0.000189 |
-| S24_partial_verification_then_verify | 9579 | 4220 | 0.001547 | 0.000676 |
+| S24_partial_verification_then_verify | 9549 | 4205 | 0.001540 | 0.000673 |
 | S25_policy_refusal_then_transfer | 6799 | 4124 | 0.001095 | 0.000660 |

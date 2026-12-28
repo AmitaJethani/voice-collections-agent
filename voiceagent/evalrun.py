@@ -226,6 +226,10 @@ async def run_evals(storage: Storage, *, reset: bool = True) -> tuple[str, list[
         storage.reset_calls()
     results: list[EvalResult] = []
     for sc in scenarios:
+        # Scenarios are independent synthetic calls, not one caller's 24 h
+        # history: clear the per-account verification lockout (RT-02) between
+        # them so S06's failed attempts cannot lock ACC-1001 for S07/S24.
+        storage.reset_verification_attempts()
         cfg = EngineConfig(mode="local", use_templates=True, call_id=f"eval-{sc.id}")
         if sc.kind == "barge_in":
             res = await run_barge_in_call(sc, storage=storage, call_date=call_date, config=cfg)

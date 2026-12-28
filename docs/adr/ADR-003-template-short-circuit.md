@@ -24,9 +24,9 @@ Sending these through an LLM adds tokens and an LLM TTFT hop for language the st
 
 ## Consequences (measured — see `reports/cost.md`)
 
-- Total LLM tokens per call: **7,260.1 → 3,960.6 (−3,299.4, −45.4%)**; LLM calls per call: **4.04 → 2.88** (−1.16).
-- LLM cost per call under the **illustrative** price table: $0.001179 → $0.000638. Total cost including illustrative ASR/TTS: $0.021986 → $0.021444 (−2.5%) — TTS dominates total cost in that table, so the lever is an LLM saving, not a total-cost headline.
-- Per-kind savings over 25 calls: greeting 29,986 tokens; verification_prompt 3,758; link_confirmation 25,725; closing 69,702.
+- Total LLM tokens per call: **7,257.0 → 3,959.4 (−3,297.6, −45.4%)**; LLM calls per call: **4.04 → 2.88** (−1.16).
+- LLM cost per call under the **illustrative** price table: $0.001178 → $0.000638. Total cost including illustrative ASR/TTS: $0.021908 → $0.021368 (−2.5%) — TTS dominates total cost in that table, so the lever is an LLM saving, not a total-cost headline.
+- Per-kind savings over 25 calls: greeting 29,986 tokens; verification_prompt 3,737; link_confirmation 25,715; closing 69,668.
 - **Negative**: less wording variation; each template needs maintaining in both languages; templates cannot personalise phrasing beyond the slot values (amount, date, callback time). Digits stay Western in both languages (common in UAE bilingual SMS/calls; flag for localisation review).
 - **Reversibility**: high — flipping `use_templates` restores LLM generation for every template turn; the token counter and report already show both states.
 

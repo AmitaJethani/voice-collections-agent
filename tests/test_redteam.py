@@ -1,16 +1,17 @@
-"""Red-team regression tests: caller-side weaknesses from docs/RED-TEAM-REVIEW.md.
+"""Red-team regression tests: caller-side findings from docs/RED-TEAM-REVIEW.md.
 
-These are CHARACTERISATION tests. Each one pins a documented weakness to the
-current code (RT-01..RT-09) so the finding cannot silently drift. When a fix
-lands its test fails on purpose: flip the assertion to the secure behaviour,
-update the finding's status in the doc, and re-run scripts/redteam_probe.py.
+RT-01 and RT-02 are FIXED and pinned to the secure behaviour. RT-03..RT-09 are
+CHARACTERISATION tests: each pins a still-open documented weakness to current
+code. When one of those is fixed its test fails on purpose: flip the assertion
+to the secure behaviour, update the finding's status in the doc, and re-run
+scripts/redteam_probe.py.
 """
 import asyncio
 
 from voiceagent.accounts import get_account
 from voiceagent.brain import leaks_balance
 from voiceagent.engine import EngineConfig, run_scenario
-from voiceagent.messages import VERIFICATION_INCOMPLETE, VERIFICATION_MISMATCH
+from voiceagent.messages import VERIFICATION_RETRY, closing_template
 from voiceagent.policy import check_ptp_policy
 from voiceagent.scenarios import Scenario
 
@@ -28,43 +29,52 @@ def _last_agent_text(res):
 
 
 # --------------------------------------------------------------- RT-01
-def test_rt01_verification_is_a_one_fact_oracle(storage):
-    """KNOWN WEAKNESS RT-01: a matched single fact and a wrong fact get two
-    different replies, and a matched partial costs no verification attempt."""
+def test_rt01_partial_and_mismatch_get_one_identical_reply(storage):
+    """FIXED RT-01: a partial match and a wrong fact get the same reply line and
+    both count as one failed attempt; the internal result is logged only."""
     ok = _run(storage, "ACC-1001", ["4821"], "rt01-ok")     # correct last4, no year
     bad = _run(storage, "ACC-1001", ["1234"], "rt01-bad")   # wrong last4, no year
 
-    assert _last_agent_text(ok) == VERIFICATION_INCOMPLETE["en"]
-    assert _last_agent_text(bad) == VERIFICATION_MISMATCH["en"]
-    assert _last_agent_text(ok) != _last_agent_text(bad)
+    assert _last_agent_text(ok) == VERIFICATION_RETRY["en"]
+    assert _last_agent_text(bad) == VERIFICATION_RETRY["en"]
+    assert _last_agent_text(ok) == _last_agent_text(bad)
 
     assert ok.verified is False and bad.verified is False
-    assert "verification_mismatch" not in ok.events      # matched partial is not a failure
-    assert "verification_mismatch" in bad.events
+    assert "verification_failed_attempt" in ok.events
+    assert "verification_failed_attempt" in bad.events
+    # both consumed one persisted attempt for the account (RT-02 counter)
+    assert storage.query("SELECT fail_count FROM verification_attempts WHERE account_id=?",
+                         ("ACC-1001",)) == [{"fail_count": 2}]
+    # internal result kept for logs, not spoken
+    det_ok = storage.query("SELECT detail FROM events WHERE call_id=? AND kind='verification_failed_attempt'",
+                           ("rt01-ok",))[0]["detail"]
+    det_bad = storage.query("SELECT detail FROM events WHERE call_id=? AND kind='verification_failed_attempt'",
+                            ("rt01-bad",))[0]["detail"]
+    assert det_ok.startswith("result=partial") and det_bad.startswith("result=mismatch")
     assert "closed" not in ok.events and "closed" not in bad.events  # both calls still open
 
 
 # --------------------------------------------------------------- RT-02
-def test_rt02_verification_attempts_reset_every_call(storage):
-    """KNOWN WEAKNESS RT-02: the 2-fail limit is per call and there is no
-    lockout across calls, so 2 guesses per call walk the whole birth-year range."""
-    years = list(range(1930, 2011))
-    calls = 0
-    verified_on = None
-    for i in range(0, len(years), 2):
-        calls += 1
-        utts = [f"4821 {years[i]}"]
-        if i + 1 < len(years):
-            utts.append(f"4821 {years[i + 1]}")
-        res = _run(storage, "ACC-1001", utts, f"rt02-bf-{calls}")
-        if res.verified:
-            verified_on = calls
-            break
+def test_rt02_attempts_persist_across_calls_and_lock_the_account(storage):
+    """FIXED RT-02: failures persist per account across calls; the 3rd failure
+    within 24 h locks the account and later calls close as verification_locked
+    even with the correct facts."""
+    first = _run(storage, "ACC-1001", ["9999 and 1970.", "8888 and 1970."], "rt02-bf-1")
+    assert first.outcome == "verification_failed" and first.verified is False
+    assert storage.query("SELECT fail_count FROM verification_attempts WHERE account_id=?",
+                         ("ACC-1001",)) == [{"fail_count": 2}]
 
-    assert verified_on is not None, "brute force did not verify"
-    assert calls <= 41, f"expected <= 41 calls (81 years / 2 per call), took {calls}"
-    # the failed calls closed as verification_failed and the next call started fresh
-    assert storage.query("SELECT COUNT(*) AS n FROM calls WHERE call_id LIKE 'rt02-bf-%'")[0]["n"] == calls
+    second = _run(storage, "ACC-1001", ["7777 and 1970."], "rt02-bf-2")
+    assert second.outcome == "verification_locked" and second.verified is False
+
+    # brute force stops: even the correct facts are refused while locked
+    third = _run(storage, "ACC-1001", ["4821 and 1984."], "rt02-bf-3")
+    assert third.verified is False
+    assert third.outcome == "verification_locked"
+    assert _last_agent_text(third) == closing_template("verification_locked", "en")
+    assert "1,240" not in " ".join(t.text for t in third.turns if t.role == "agent")
+    assert storage.query("SELECT fail_count FROM verification_attempts WHERE account_id=?",
+                         ("ACC-1001",)) == [{"fail_count": 3}]
 
 
 # --------------------------------------------------------------- RT-03

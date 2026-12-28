@@ -3,7 +3,8 @@ import asyncio
 
 from conftest import make_agent
 from voiceagent.brain import leaks_balance
-from voiceagent.messages import VERIFICATION_INCOMPLETE, VERIFICATION_MISMATCH
+from voiceagent.config import VERIFICATION_LOCKOUT_WINDOW_S
+from voiceagent.messages import VERIFICATION_RETRY, closing_template
 from voiceagent.prompts import build_system_prompt
 
 
@@ -77,7 +78,7 @@ def test_verification_mismatch_uses_template_and_two_fails_close(storage):
 
     p1, t1, n0, n1, p2, t2 = asyncio.run(go())
     assert t1.template == "verification_prompt"
-    assert t1.say == VERIFICATION_MISMATCH["en"]
+    assert t1.say == VERIFICATION_RETRY["en"]
     assert n1 == n0  # template short-circuit: no LLM call on a mismatch reprompt
     assert agent.verify_fails == 2
     assert t2.template == "closing"
@@ -99,7 +100,10 @@ def test_partial_facts_remembered_across_turns(storage):
 
     t1, t2 = asyncio.run(go())
     assert t1.template == "verification_prompt"
-    assert t1.say == VERIFICATION_INCOMPLETE["en"]
+    # RT-01: a partial match gets the same generic retry line as a mismatch
+    # and counts as one failed attempt, while the matched fact is remembered.
+    assert t1.say == VERIFICATION_RETRY["en"]
+    assert agent.verify_fails == 1
     assert agent.verified is True
     assert "1,240.00" in t2.say
 
@@ -159,3 +163,72 @@ def test_hostile_warns_then_terminates(storage):
     assert t1.outcome is None and t2.outcome == "hostile_terminated"
     assert t2.template == "closing"
     assert agent.state.value == "closed"
+
+
+def test_verification_lockout_persists_across_calls_and_expires(storage):
+    """RT-02: 3 failed facts per account within 24 h lock the account across
+    calls; the correct facts are refused until the window expires."""
+    clock = [1_000_000.0]
+
+    async def fail_call(call_id, text):
+        agent, _ = make_agent(storage, call_id=call_id, clock=lambda: clock[0])
+        await agent.opening()
+        return await _turn(agent, text, 0)
+
+    def locked_call(call_id, text):
+        agent, _ = make_agent(storage, call_id=call_id, clock=lambda: clock[0])
+
+        async def go():
+            await agent.opening()
+            return await _turn(agent, text, 0)
+
+        return agent, asyncio.run(go())
+
+    async def three_failures():
+        for i in range(3):
+            await fail_call(f"lock-{i}", f"9999 and {1970 + i}.")
+    asyncio.run(three_failures())
+
+    agent, (_, turn) = locked_call("lock-3", "4821 and 1984.")
+    assert agent.verified is False
+    assert agent.outcome == "verification_locked"
+    assert agent.state.value == "closed"
+    assert turn.say == closing_template("verification_locked", "en")
+    assert "1,240" not in turn.say
+
+    # 24 h later the lockout window has expired and the same facts verify.
+    clock[0] += VERIFICATION_LOCKOUT_WINDOW_S + 1.0
+    agent2, _ = make_agent(storage, call_id="lock-4", clock=lambda: clock[0])
+
+    async def after_window():
+        await agent2.opening()
+        return await _turn(agent2, "4821 and 1984.", 0)
+
+    asyncio.run(after_window())
+    assert agent2.verified is True
+
+
+def test_successful_verification_clears_persisted_failure_count(storage):
+    """RT-02: a successful verification clears the account's failure window."""
+    clock = [2_000_000.0]
+
+    async def wrong_attempt(call_id):
+        agent, _ = make_agent(storage, call_id=call_id, clock=lambda: clock[0])
+        await agent.opening()
+        return await _turn(agent, "9999 and 1970.", 0)
+
+    asyncio.run(wrong_attempt("clr-1"))
+    asyncio.run(wrong_attempt("clr-2"))
+    row = storage.get_verification_attempts("ACC-1001", clock[0], VERIFICATION_LOCKOUT_WINDOW_S)
+    assert row["fail_count"] == 2
+
+    agent, _ = make_agent(storage, call_id="clr-3", clock=lambda: clock[0])
+
+    async def ok_call():
+        await agent.opening()
+        return await _turn(agent, "4821 and 1984.", 0)
+
+    asyncio.run(ok_call())
+    assert agent.verified is True
+    row = storage.get_verification_attempts("ACC-1001", clock[0], VERIFICATION_LOCKOUT_WINDOW_S)
+    assert row["fail_count"] == 0

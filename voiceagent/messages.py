@@ -4,9 +4,9 @@ Templates (the cost lever, ADR-003):
   1. greeting
   2. verification_prompt
   3. link_confirmation
-  4. closing (variants: ptp_recorded, verification_failed, wrong_number,
-     escalated, hostile_terminated, callback_scheduled, no_response,
-     no_agreement)
+  4. closing (variants: ptp_recorded, verification_failed, verification_locked,
+     wrong_number, escalated, hostile_terminated, callback_scheduled,
+     no_response, no_agreement)
 
 Everything here is deterministic, bilingual (en / ar) text owned by our code.
 """
@@ -33,20 +33,14 @@ GREETING = {
     ),
 }
 
-VERIFICATION_INCOMPLETE = {
+# RT-01: ONE identical line for a partial match and a mismatch. The caller must
+# not be able to tell which single fact matched. Both count as a failed attempt.
+VERIFICATION_RETRY = {
     "en": (
-        "I still need both details to verify you: the last four digits of your ID and your "
-        "year of birth. Could you confirm them?"
+        "I couldn't match both details. Please confirm the last four digits of your "
+        "ID and your year of birth."
     ),
-    "ar": "ما زلت بحاجة إلى المعلومتين للتحقق من هويتك: آخر أربعة أرقام من هويتك وسنة ميلادك. هل يمكنك تأكيدهما؟",
-}
-
-VERIFICATION_MISMATCH = {
-    "en": (
-        "I'm sorry, those details don't match our records. Please confirm the last four "
-        "digits of your ID and your year of birth."
-    ),
-    "ar": "عذراً، هذه البيانات لا تطابق سجلاتنا. يرجى تأكيد آخر أربعة أرقام من هويتك وسنة ميلادك.",
+    "ar": "لم أتمكن من مطابقة المعلومتين. يرجى تأكيد آخر أربعة أرقام من هويتك وسنة ميلادك.",
 }
 
 LINK_CONFIRMATION = {
@@ -77,6 +71,13 @@ def closing_template(variant: str, lang: str, *, account: Account | None = None,
                 "continue with this call. Goodbye."
             )
         return "لم أتمكن من التحقق من هويتك، ولحمايتك لا يمكنني متابعة هذه المكالمة. إلى اللقاء."
+    if variant == "verification_locked":
+        if en:
+            return (
+                "I'm not able to continue with verification on this call right now. "
+                "For your protection, I'll end the call here. Goodbye."
+            )
+        return "لا يمكنني متابعة التحقق في هذه المكالمة الآن. لحمايتك سأنهي المكالمة هنا. إلى اللقاء."
     if variant == "wrong_number":
         if en:
             return (

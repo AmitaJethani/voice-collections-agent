@@ -66,6 +66,8 @@ async def run_cost_lever(storage: Optional[Storage] = None,
 
     for sc in scenarios:
         for lever, use_templates in (("off", False), ("on", True)):
+            # isolated synthetic call: clear per-account verification lockout (RT-02)
+            storage.reset_verification_attempts()
             cfg = EngineConfig(mode="local", use_templates=use_templates,
                                call_id=new_call_id(f"cost-{lever}-{sc.id}"))
             if sc.kind == "barge_in":

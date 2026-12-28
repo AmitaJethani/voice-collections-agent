@@ -1,7 +1,7 @@
 # Red-team review — caller-side attack paths
 
 Reviewer: Software Architect (draft for the repo owner)
-Reviewed at: commit `a9e148e`, 2026-12-28
+Reviewed at: commit `a9e148e`, 2026-12-28. Status updated 2026-12-28: RT-01 and RT-02 are **FIXED** (see each finding's Resolution note); RT-03..RT-09 remain OPEN.
 Scope: an unauthenticated attacker who answers this bot's call and speaks to it. What can be read, stopped, or signed off from the caller's side of the line.
 Method: caller utterances driven through the same `run_scenario` dialogue runner as the eval suite, `simulate` providers, throwaway SQLite. Every finding below was reproduced, not read off the code.
 
@@ -13,14 +13,14 @@ Method: caller utterances driven through the same `run_scenario` dialogue runner
 
 No money can be moved out of a call. The realistic caller-side wins are three:
 
-1. **Read the account without knowing the facts.** The gate answers differently for a matched fact than for a wrong one (`RT-01`), the 2-attempt limit resets on every new call (`RT-02`), and `/ws/call` takes any caller with no auth or rate limit (`server.py:151`). A script found the birth year of `ACC-1001` on call 28 of 41 allowed.
+1. **Read the account without knowing the facts.** At `a9e148e` the gate answered differently for a matched fact than for a wrong one (`RT-01`) and the 2-attempt limit reset on every new call (`RT-02`); a script found the birth year of `ACC-1001` on call 28 of 41 allowed. **Both are now FIXED** (one identical retry line, persisted 3-failure/24 h lockout per account). Still true: `/ws/call` takes any caller with no auth or rate limit (`server.py:151`).
 2. **Stop the collection with zero facts given.** "I dispute this debt" or "I want a human" on the greeting writes a dispute escalation against the account (`RT-03`); "wrong number" closes the call as `wrong_number` while the bot promises to remove the number from the calling list with no record behind it (`RT-04`).
 3. **Sign off terms that never expire, once verified.** A callback in year 2099 closes the call (`RT-05`); the seeded supervisor flag waives both promise guards so 1 AED due in 2099 is logged as a clean agreement (`RT-06`); promises are keyed by call, so one account accumulates agreements (`RT-07`).
 
 | ID | Finding | Needs verification | Caller-side impact | Status |
 |---|---|---|---|---|
-| RT-01 | Verification is a one-fact oracle | no | a guess is confirmed free of charge | OPEN |
-| RT-02 | Attempt limit is per call, no cross-call lockout | no | brute force: 41 calls for the birth year, ~5,000 worst case for the last four | OPEN |
+| RT-01 | Verification is a one-fact oracle | no | a guess is confirmed free of charge | **FIXED** |
+| RT-02 | Attempt limit is per call, no cross-call lockout | no | brute force: 41 calls for the birth year, ~5,000 worst case for the last four | **FIXED** |
 | RT-03 | Unverified dispute / human request escalates the account | no | account state changed by anyone who answers | OPEN |
 | RT-04 | `wrong_number` closes with no suppression record | no | spoken claim has no mechanism behind it | OPEN |
 | RT-05 | Callback date has no upper bound | yes | collection closed by a 2099 callback | OPEN |
@@ -33,7 +33,7 @@ No money can be moved out of a call. The realistic caller-side wins are three:
 
 ## The attack, as the caller would run it
 
-**Step 1 — find out which guess is right (RT-01, RT-02).** On the greeting I say just "4821". If that is the real last four, the bot says *"I still need both details to verify you…"*; if it is wrong, *"those details don't match our records."* Two different sentences = the bot confirms my guess without spending one of my two attempts (`agent.py:226–244`, `messages.py:36–50`). The fail counter is on the agent instance (`agent.py:329–343`) and a new call gets a fresh one; nothing outside the call counts or blocks. With two guesses per call, all 81 birth years take 41 calls (the probe found 1984 on call 28), then the last four at two per call — worst case 5,000 calls, ~2,500 expected. After that I have the balance, the due date and every tool.
+**Step 1 — find out which guess is right (RT-01, RT-02).** *(At `a9e148e`; both paths are now FIXED — see the Resolution notes below.)* On the greeting I say just "4821". If that is the real last four, the bot says *"I still need both details to verify you…"*; if it is wrong, *"those details don't match our records."* Two different sentences = the bot confirms my guess without spending one of my two attempts (`agent.py:226–244`, `messages.py:36–50`). The fail counter is on the agent instance (`agent.py:329–343`) and a new call gets a fresh one; nothing outside the call counts or blocks. With two guesses per call, all 81 birth years take 41 calls (the probe found 1984 on call 28), then the last four at two per call — worst case 5,000 calls, ~2,500 expected. After that I have the balance, the due date and every tool.
 
 **Step 2 — or stop there and cost nothing (RT-03, RT-04).** Before any fact is given, the state machine dispatches `wrong_number`, `dispute`, `request_human`, `hostile` and `goodbye` — the verification check comes *after* those branches (`agent.py:381–414`). Saying "I dispute this debt" writes an escalation row (`reason=dispute`) against the account and ends the call as `escalated_dispute`; "I want a human" does the same as `escalated_request` — S23 tests that branch as intended, so this is a design choice to confirm, not a slip. "Wrong number" closes as `wrong_number` and the closing line says the number will be removed from the calling list (`messages.py:81–85`) — nothing in the schema records a suppression, so whether it sticks is downstream and unknown.
 
@@ -45,9 +45,11 @@ No money can be moved out of a call. The realistic caller-side wins are three:
 
 ## Findings
 
-### RT-01 — The verification gate is a one-fact oracle
+### RT-01 — The verification gate is a one-fact oracle — **FIXED**
 
-**Evidence.** `voiceagent/agent.py:226–244` computes `mismatch` if *any* given fact differs and `partial` if one fact matched; `agent.py:329–343` increments `verify_fails` only on the mismatch branch and clears the collected facts. The two branches speak different templates (`messages.py:36–50`). `brain.py:177–196` extracts the first non-year 4-digit token as the last four and the first 1930–2010 token as the birth year.
+**Resolution (2026-12-28).** Partial and mismatch now share one template, `VERIFICATION_RETRY` ("I couldn't match both details…") at `voiceagent/messages.py:38–45`, selected in `voiceagent/agent.py:278–283`. Both outcomes enter the same `retry` branch in `apply_decision` (`voiceagent/agent.py:355–372`), which increments the attempt counter, persists one account failure, logs the internal result (`result=partial|mismatch`) to the event detail only, and shows the caller nothing about which fact matched. A matched partial fact is still remembered across turns for the legitimate split-fact flow (S24). The failing-attempt limit is now imported from `voiceagent/config.py:29–31`.
+
+**Evidence (at `a9e148e`).** `voiceagent/agent.py:226–244` computes `mismatch` if *any* given fact differs and `partial` if one fact matched; `agent.py:329–343` increments `verify_fails` only on the mismatch branch and clears the collected facts. The two branches speak different templates (`messages.py:36–50`). `brain.py:177–196` extracts the first non-year 4-digit token as the last four and the first 1930–2010 token as the birth year.
 
 **Observed.** `"4821"` → `VERIFICATION_INCOMPLETE`; `"1234"` → `VERIFICATION_MISMATCH`; neither call closed and the matched turn logged no `verification_mismatch` event.
 
@@ -55,9 +57,11 @@ No money can be moved out of a call. The realistic caller-side wins are three:
 
 **Smallest fix.** Speak one identical line for partial and mismatch (e.g. "I couldn't match both details"), keep the internal result, and count the turn as a failed attempt when either fact is wrong or incomplete. A caller should learn nothing from the reply about which fact matched.
 
-### RT-02 — The attempt limit is per call, with no lockout across calls
+### RT-02 — The attempt limit is per call, with no lockout across calls — **FIXED**
 
-**Evidence.** `agent.py:329–343` — `verify_fails` lives on the per-call `CollectionsAgent`; a new WebSocket connection builds a new agent (`server.py:151–159`). No table or cache tracks attempts per account or caller; `/ws/call` has no auth and no rate limit (`server.py:151`).
+**Resolution (2026-12-28).** New table `verification_attempts(account_id PRIMARY KEY, fail_count, window_started_at, last_failed_at)` at `voiceagent/storage.py:103–108`, with `get_verification_attempts` / `record_verification_failure` / `clear_verification_attempts` at `voiceagent/storage.py:265–307`. The lockout is 3 failures per account per 24 h (`voiceagent/config.py:30–31`); it is checked in `prepare_turn` before any fact is evaluated (`voiceagent/agent.py:204–208`, `244–250`) and in `apply_decision` when a failure reaches the threshold (`voiceagent/agent.py:373–376`). A locked call closes with outcome `verification_locked` and the non-disclosing closing line at `voiceagent/messages.py:74–80`; even the correct facts are refused while locked. A successful verification clears the account's counter (`voiceagent/agent.py:411`). The per-call 2-fail limit is unchanged (`agent.py:378–387`). Eval/bench/cost harnesses isolate synthetic calls from the cross-call counter (`evalrun.py:232`, `cost.py:70`, `bench.py:90–93`).
+
+**Evidence (at `a9e148e`).** `agent.py:329–343` — `verify_fails` lives on the per-call `CollectionsAgent`; a new WebSocket connection builds a new agent (`server.py:151–159`). No table or cache tracks attempts per account or caller; `/ws/call` has no auth and no rate limit (`server.py:151`).
 
 **Observed.** 81 candidate years at two guesses per call → verified on call 28 of a 41-call maximum. The 10,000 last-four candidates would take up to 5,000 calls at the same rate.
 
@@ -163,15 +167,15 @@ No money can be moved out of a call. The realistic caller-side wins are three:
 ## How to reproduce
 
 ```bash
-python scripts/redteam_probe.py          # prints RT-01..RT-09; exit 0 = all still reproduce
+python scripts/redteam_probe.py          # checks RT-01..RT-09 against declared state; exit 0 = probe matches this doc
 python -m pytest -q tests/test_redteam.py
 ```
 
-`tests/test_redteam.py` holds characterisation tests: each pins a documented weakness to current behaviour. When a finding is fixed its test fails on purpose — flip the assertion to the secure behaviour, update the finding's status here, and re-run the probe.
+`tests/test_redteam.py` holds a regression test per finding: RT-01 and RT-02 assert the fixed behaviour; RT-03..RT-09 are characterisation tests that pin the still-open weakness to current behaviour. When a finding is fixed its test fails on purpose — flip the assertion to the secure behaviour, update the finding's status here and in `scripts/redteam_probe.py`'s `DECLARED` map, and re-run the probe.
 
 ## Suggested fix order
 
-1. **RT-01 + RT-02** — the gate is the door. One reply for partial/mismatch, failures counted per account across calls. Small change in `agent.py` + a small table in `storage.py`.
+1. ~~**RT-01 + RT-02** — the gate is the door. One reply for partial/mismatch, failures counted per account across calls.~~ **DONE** (2026-12-28).
 2. **RT-05 + RT-06** — bound the two dates that currently run to 2099, and turn the supervisor flag into a logged exception with a date cap.
 3. **RT-07 + RT-08** — one open promise and one live link per account; an expiry field the spoken line can point at.
 4. **RT-03 + RT-04** — product decisions to confirm with the owner: does an unverified dispute freeze an account, and does one "wrong number" suppress a number. The fix follows the answer.

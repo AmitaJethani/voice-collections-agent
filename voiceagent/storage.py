@@ -1,7 +1,7 @@
 """SQLite persistence: data/calls.db.
 
 Tables: calls, turns, waterfalls, tool_calls, promises, payment_links,
-callbacks, escalations, events.
+callbacks, escalations, events, verification_attempts.
 """
 from __future__ import annotations
 
@@ -99,6 +99,12 @@ CREATE TABLE IF NOT EXISTS events (
   ts REAL,
   kind TEXT,
   detail TEXT
+);
+CREATE TABLE IF NOT EXISTS verification_attempts (
+  account_id TEXT PRIMARY KEY,
+  fail_count INTEGER NOT NULL,
+  window_started_at REAL NOT NULL,
+  last_failed_at REAL
 );
 """
 
@@ -255,6 +261,57 @@ class Storage:
             self._conn.commit()
             return int(cur.lastrowid)
 
+    # -- verification attempts (cross-call lockout, RT-02) -----------------
+    def get_verification_attempts(self, account_id: str, now: float, window_s: float) -> dict:
+        """Current failure count for the account inside its rolling window."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT account_id, fail_count, window_started_at, last_failed_at "
+                "FROM verification_attempts WHERE account_id=?",
+                (account_id,),
+            ).fetchone()
+        if row is None:
+            return {"fail_count": 0, "window_started_at": None, "last_failed_at": None}
+        if now - float(row["window_started_at"]) >= window_s:
+            return {"fail_count": 0, "window_started_at": None,
+                    "last_failed_at": row["last_failed_at"]}
+        return dict(row)
+
+    def record_verification_failure(self, account_id: str, now: float, window_s: float) -> int:
+        """Persist one failed verification attempt; returns the count in the window."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT fail_count, window_started_at FROM verification_attempts WHERE account_id=?",
+                (account_id,),
+            ).fetchone()
+            if row is None or now - float(row["window_started_at"]) >= window_s:
+                fail_count = 1
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO verification_attempts"
+                    "(account_id, fail_count, window_started_at, last_failed_at) VALUES (?,?,?,?)",
+                    (account_id, fail_count, now, now),
+                )
+            else:
+                fail_count = int(row["fail_count"]) + 1
+                self._conn.execute(
+                    "UPDATE verification_attempts SET fail_count=?, last_failed_at=? WHERE account_id=?",
+                    (fail_count, now, account_id),
+                )
+            self._conn.commit()
+            return fail_count
+
+    def clear_verification_attempts(self, account_id: str) -> None:
+        """Reset the account's window after a successful verification."""
+        with self._lock:
+            self._conn.execute("DELETE FROM verification_attempts WHERE account_id=?", (account_id,))
+            self._conn.commit()
+
+    def reset_verification_attempts(self) -> None:
+        """Clear all lockout state (eval/bench isolation between synthetic calls)."""
+        with self._lock:
+            self._conn.execute("DELETE FROM verification_attempts")
+            self._conn.commit()
+
     # -- read helpers -----------------------------------------------------
     def query(self, sql: str, params: tuple = ()) -> list[dict]:
         with self._lock:
@@ -272,7 +329,7 @@ class Storage:
         """Clear per-call tables (used by bench/eval for clean runs)."""
         with self._lock:
             for table in ("calls", "turns", "waterfalls", "tool_calls", "promises", "payment_links",
-                          "callbacks", "escalations", "events"):
+                          "callbacks", "escalations", "events", "verification_attempts"):
                 self._conn.execute(f"DELETE FROM {table}")
             self._conn.commit()
 

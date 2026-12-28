@@ -1,4 +1,5 @@
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -23,7 +24,8 @@ def storage(tmp_path):
 
 def make_agent(storage, *, account_id="ACC-1001", call_id="test-call",
                use_templates=True, faults=None, tool_faults=None,
-               call_date="2026-12-28", turn_delays_ms=None, language="en"):
+               call_date="2026-12-28", turn_delays_ms=None, language="en",
+               clock=None):
     storage.start_call(call_id, "unit-test", "local", account_id, 0.0)
     acc = get_account(account_id)
     tools = ToolRegistry(storage, faults=tool_faults or {})
@@ -36,6 +38,7 @@ def make_agent(storage, *, account_id="ACC-1001", call_id="test-call",
         call_date=call_date,
         use_templates=use_templates,
         faults=faults or {},
+        clock=clock or time.time,
         language=language,
     )
     return agent, acc

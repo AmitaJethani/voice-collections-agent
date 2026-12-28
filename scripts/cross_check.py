@@ -182,7 +182,7 @@ if db.exists():
     con = sqlite3.connect(str(db))
     tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     expected = {"calls", "turns", "waterfalls", "tool_calls", "promises", "payment_links",
-                "callbacks", "escalations", "events"}
+                "callbacks", "escalations", "events", "verification_attempts"}
     check(expected <= tables, "SQLite has all expected tables", f"missing: {sorted(expected - tables)}")
     measurement = read("docs/measurement.md")
     for t in expected:

@@ -5,7 +5,9 @@ State machine:
 
 Hard invariants enforced HERE (not left to the LLM):
   * No balance / amount / due-date disclosure before verification.
-  * 2 failed verification attempts -> polite close, logged.
+  * 2 failed verification attempts in one call -> polite close, logged; a
+    failed attempt is a wrong OR incomplete fact answer (RT-01); 3 failures
+    per account within 24 h lock the account across calls (RT-02).
   * Promise-to-pay policy (14 days / 20%) enforced inside the tool; refused
     promises are never recorded and the caller is offered callback/human.
   * Dispute / request for a human -> escalate_to_human, one handoff line,
@@ -29,8 +31,12 @@ from .brain import (
     BrainRequest, BrainResponse, ComposeRequest, detect_language,
     extract_verify_facts, leaks_balance,
 )
+from .config import (
+    VERIFICATION_LOCKOUT_MAX_FAILS, VERIFICATION_LOCKOUT_WINDOW_S,
+    VERIFICATION_MAX_FAILS_PER_CALL,
+)
 from .messages import (
-    GREETING, LINK_CONFIRMATION, VERIFICATION_INCOMPLETE, VERIFICATION_MISMATCH,
+    GREETING, LINK_CONFIRMATION, VERIFICATION_RETRY,
     closing_template, hostile_warning, policy_refusal, safe_pre_verification_refusal,
     silence_reprompt, tool_failure_message,
 )
@@ -195,6 +201,12 @@ class CollectionsAgent:
         self.events.append(kind)
         self.storage.add_event(self.call_id, self.clock(), kind, detail)
 
+    def _verification_locked(self) -> bool:
+        """RT-02: has this account used up its attempts in the current window?"""
+        row = self.storage.get_verification_attempts(
+            self.account.account_id, self.clock(), VERIFICATION_LOCKOUT_WINDOW_S)
+        return int(row["fail_count"]) >= VERIFICATION_LOCKOUT_MAX_FAILS
+
     # ------------------------------------------------------------- opening
     async def opening(self) -> AgentTurn:
         self._current_turn_index = -1
@@ -225,6 +237,17 @@ class CollectionsAgent:
             raw = extract_verify_facts(text, self.account)
             cand_last4 = raw["given_last4"]
             cand_year = raw["given_year"]
+            # RT-02: lockout is checked before facts are evaluated, so a locked
+            # account cannot verify even with the correct details. Facts that
+            # arrive inside a non-fact turn (e.g. "I want a human") still fall
+            # through to the normal intent dispatch below.
+            if (cand_last4 is not None or cand_year is not None) and self._verification_locked():
+                prep.kind = "template"
+                prep.template = TemplateSpec(
+                    "closing", "verification_locked",
+                    closing_template("verification_locked", lang), lang,
+                )
+                return prep
             mismatch = (
                 (cand_last4 is not None and cand_last4 != self.account.last4_id)
                 or (cand_year is not None and cand_year != str(self.account.birth_year))
@@ -253,10 +276,9 @@ class CollectionsAgent:
             prep.verify = facts
             if result in ("mismatch", "partial"):
                 prep.kind = "template"
-                if result == "mismatch":
-                    spec = TemplateSpec("verification_prompt", "mismatch", VERIFICATION_MISMATCH[lang], lang)
-                else:
-                    spec = TemplateSpec("verification_prompt", "incomplete", VERIFICATION_INCOMPLETE[lang], lang)
+                # RT-01: identical reply line for partial and mismatch; the
+                # internal result stays in prep.verify (logged only).
+                spec = TemplateSpec("verification_prompt", "retry", VERIFICATION_RETRY[lang], lang)
                 prep.template = spec
                 return prep
             if result == "success":
@@ -326,12 +348,34 @@ class CollectionsAgent:
 
         if prep.kind == "template" and prep.template is not None:
             spec = prep.template
-            if spec.variant == "mismatch":
+            if spec.variant == "verification_locked":
+                self._close(turn, outcome="verification_locked", variant="verification_locked")
+                self.history.append({"role": "assistant", "text": turn.say or (turn.compose.template_text if turn.compose else "")})
+                return turn
+            if spec.variant == "retry":
+                # RT-01: partial and mismatch both count as one failed attempt.
                 self.verify_fails += 1
-                self.collected_last4 = None
-                self.collected_year = None
-                self._log_event("verification_mismatch", f"attempt={self.verify_fails}")
-                if self.verify_fails >= 2:
+                account_fails = self.storage.record_verification_failure(
+                    self.account.account_id, self.clock(), VERIFICATION_LOCKOUT_WINDOW_S)
+                result = (prep.verify or {}).get("result", "mismatch")
+                if result == "partial" and prep.verify is not None:
+                    # remember the matched fact across turns (S24); a mismatch
+                    # clears both facts as before.
+                    self.collected_last4 = prep.verify.get("matched_last4")
+                    self.collected_year = prep.verify.get("matched_year")
+                else:
+                    self.collected_last4 = None
+                    self.collected_year = None
+                self._log_event(
+                    "verification_failed_attempt",
+                    f"result={result} attempt={self.verify_fails} account_fails={account_fails}",
+                )
+                if account_fails >= VERIFICATION_LOCKOUT_MAX_FAILS:
+                    # RT-02: account-level lockout reached -> close now.
+                    self._close(turn, outcome="verification_locked", variant="verification_locked")
+                    self.history.append({"role": "assistant", "text": turn.say or (turn.compose.template_text if turn.compose else "")})
+                    return turn
+                if self.verify_fails >= VERIFICATION_MAX_FAILS_PER_CALL:
                     self.state = CallState.CLOSED
                     self.outcome = "verification_failed"
                     self.ended = True
@@ -341,9 +385,6 @@ class CollectionsAgent:
                         "closing", "verification_failed",
                         closing_template("verification_failed", prep.language), prep.language,
                     )
-            elif spec.variant == "incomplete" and prep.verify is not None:
-                self.collected_last4 = prep.verify.get("matched_last4")
-                self.collected_year = prep.verify.get("matched_year")
             self._speak_template(spec, turn)
             self.history.append({"role": "assistant", "text": spec.text})
             return turn
@@ -366,6 +407,8 @@ class CollectionsAgent:
             self.collected_year = None
             self.state = CallState.NEGOTIATING
             self.verified_caller_turn = prep.turn_index
+            # RT-02: a successful verification clears the account's failure window.
+            self.storage.clear_verification_attempts(self.account.account_id)
             self._log_event("verified", f"caller_turn={prep.turn_index}")
             self.history.append({"role": "assistant", "text": turn.say})
             return turn

@@ -22,7 +22,7 @@ Everything in `reports/` is produced by code in this repo. This file defines wha
 
 The two modes are written to separate report sections and separate folders: `reports/latency/configured/call-XX.json` and `reports/latency/local/call-XX.json` (plus `summary.json` per mode with every turn row).
 
-Benchmark scenario (`bench.py:_bench_scenario`): a mixed call — one wrong verification attempt (a zero-LLM template turn), then verify → balance → link → PTP (four LLM-call turns). 5 caller turns × 50 calls = 250 turns per mode (200 LLM, 50 template).
+Benchmark scenario (`bench.py:_bench_scenario`): a mixed call — one wrong verification attempt (a zero-LLM template turn), then verify → balance → link → PTP (four LLM-call turns). 5 caller turns × 50 calls = 250 turns per mode (200 LLM, 50 template). Each benchmark call gets its own throwaway SQLite file (and each eval/cost scenario clears the account's verification-attempt state between runs), because the per-account 24 h verification lockout (RT-02) persists across calls and would otherwise lock `ACC-1001` mid-run.
 
 Percentiles: linear interpolation (same convention as numpy): `rank = q/100 * (n−1)`.
 
@@ -33,7 +33,7 @@ python -m voiceagent eval                  # 25 scenarios -> reports/eval-scorec
 python -m voiceagent bench --n 50          # both modes -> reports/latency.md + reports/latency/<mode>/call-XX.json (9 s)
 python -m voiceagent cost                  # lever ON/OFF over 25 scenarios -> reports/cost.md
 python -m voiceagent call --scenario S01_happy_path   # transcript + waterfall -> reports/demo-S01_happy_path.md
-pytest -q                                  # 32 tests
+pytest -q                                  # 43 tests
 python scripts/smoke_ws.py                 # loopback WS /ws/call smoke test
 python scripts/smoke_ws.py --barge-in      # same, caller talks over the greeting (realtime pacing)
 python scripts/cross_check.py              # repo self-audit: code <-> evals <-> reports <-> docs
@@ -50,7 +50,8 @@ python scripts/cross_check.py              # repo self-audit: code <-> evals <->
 | `promises` | **call_id PRIMARY KEY** (idempotent per call), account_id, date_iso, amount_cents, created_at |
 | `payment_links` | call_id PRIMARY KEY, link, channel, language, created_at |
 | `callbacks`, `escalations` | autoincrement ids with call_id, account_id, details, created_at |
-| `events` | call_id, ts, kind (verified, guard_blocked_disclosure, policy_rejected, tool_failed, ptp_logged, ptp_retry, escalated, hostile, silence, closed…), detail |
+| `events` | call_id, ts, kind (verified, verification_failed_attempt, guard_blocked_disclosure, policy_rejected, tool_failed, ptp_logged, ptp_retry, escalated, hostile, silence, closed…), detail |
+| `verification_attempts` | **account_id PRIMARY KEY**, fail_count, window_started_at, last_failed_at — cross-call verification lockout (RT-02): 3 failures per account per 24 h, cleared on successful verification |
 
 `waterfalls.template` = 1 when the turn had **no LLM call** (e.g. verification reprompt); tool turns whose confirmation line came from a template still have an LLM call for interpretation and are counted as LLM turns.
 

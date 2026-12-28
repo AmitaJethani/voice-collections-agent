@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -78,69 +80,80 @@ async def run_bench(
     latency = latency or LatencyConfig()
     out_dir = out_dir or (REPORTS_DIR / "latency")
     out_dir.mkdir(parents=True, exist_ok=True)
-    own_storage = storage is None
-    storage = storage or Storage(new_call_id("benchdb") + ".db")
     sc = _bench_scenario()
+    # Each benchmark call is an independent synthetic call. The per-account
+    # verification lockout (RT-02) persists across calls, so sharing one DB
+    # across 50 replays of the same scenario would lock ACC-1001 mid-run and
+    # change the call shape. Give every call its own throwaway SQLite file.
+    tmp_db_dir = Path(tempfile.mkdtemp(prefix="bench-db-"))
+
+    async def _one(i: int, mode: str):
+        call_storage = Storage(tmp_db_dir / f"{mode}-{i:03d}.db")
+        try:
+            return await _run_call(sc, call_storage, mode, latency, i)
+        finally:
+            call_storage.close()
 
     all_summaries: dict[str, dict] = {}
-    for mode in modes:
-        mode_dir = out_dir / mode
-        mode_dir.mkdir(parents=True, exist_ok=True)
-        for old in mode_dir.glob("call-*.json"):
-            old.unlink()
-        calls: list[CallResult] = []
-        if mode == "configured" and concurrency > 1:
-            sem = asyncio.Semaphore(concurrency)
+    try:
+        for mode in modes:
+            mode_dir = out_dir / mode
+            mode_dir.mkdir(parents=True, exist_ok=True)
+            for old in mode_dir.glob("call-*.json"):
+                old.unlink()
+            calls: list[CallResult] = []
+            if mode == "configured" and concurrency > 1:
+                sem = asyncio.Semaphore(concurrency)
 
-            async def _one(i: int):
-                async with sem:
-                    return await _run_call(sc, storage, mode, latency, i)
+                async def _one_sem(i: int):
+                    async with sem:
+                        return await _one(i, mode)
 
-            calls = await asyncio.gather(*[_one(i) for i in range(n)])
-            calls = list(calls)
-        else:
-            for i in range(n):
-                calls.append(await _run_call(sc, storage, mode, latency, i))
+                calls = await asyncio.gather(*[_one_sem(i) for i in range(n)])
+                calls = list(calls)
+            else:
+                for i in range(n):
+                    calls.append(await _one(i, mode))
 
-        turn_rows: list[dict] = []
-        per_call: list[dict] = []
-        for i, res in enumerate(calls):
-            tls = compute_call_latencies(res)
-            rows = [{
-                "turn_index": tl.turn_index,
-                "template": tl.template,
-                "barge_in": tl.barge_in,
-                "asr_ms": round(tl.asr_ms, 4),
-                "llm_ms": round(tl.llm_ms, 4),
-                "tts_ms": round(tl.tts_ms, 4),
-                "ttfb_ms": round(tl.ttfb_ms, 4),
-            } for tl in tls]
-            turn_rows.extend(rows)
-            per_call.append({
-                "call": i,
-                "call_id": res.call_id,
-                "scenario": res.scenario,
-                "mode": mode,
-                "turns": rows,
-                "call_ttfb_p50_ms": round(percentile([r["ttfb_ms"] for r in rows], 50), 4),
-                "call_ttfb_p95_ms": round(percentile([r["ttfb_ms"] for r in rows], 95), 4),
-            })
-            with open(mode_dir / f"call-{i:02d}.json", "w", encoding="utf-8") as f:
-                json.dump(per_call[-1], f, indent=2)
-        (mode_dir / "summary.json").write_text(json.dumps({
-            "mode": mode, "n_calls": n, "scenario": sc.id,
-            "configured_inputs_ms": {
-                "asr": latency.asr_ms, "llm_first_token": latency.llm_first_token_ms,
-                "tts_first_audio": latency.tts_first_audio_ms,
-            } if mode == "configured" else None,
-            "turns": turn_rows,
-        }, indent=2), encoding="utf-8")
+            turn_rows: list[dict] = []
+            per_call: list[dict] = []
+            for i, res in enumerate(calls):
+                tls = compute_call_latencies(res)
+                rows = [{
+                    "turn_index": tl.turn_index,
+                    "template": tl.template,
+                    "barge_in": tl.barge_in,
+                    "asr_ms": round(tl.asr_ms, 4),
+                    "llm_ms": round(tl.llm_ms, 4),
+                    "tts_ms": round(tl.tts_ms, 4),
+                    "ttfb_ms": round(tl.ttfb_ms, 4),
+                } for tl in tls]
+                turn_rows.extend(rows)
+                per_call.append({
+                    "call": i,
+                    "call_id": res.call_id,
+                    "scenario": res.scenario,
+                    "mode": mode,
+                    "turns": rows,
+                    "call_ttfb_p50_ms": round(percentile([r["ttfb_ms"] for r in rows], 50), 4),
+                    "call_ttfb_p95_ms": round(percentile([r["ttfb_ms"] for r in rows], 95), 4),
+                })
+                with open(mode_dir / f"call-{i:02d}.json", "w", encoding="utf-8") as f:
+                    json.dump(per_call[-1], f, indent=2)
+            (mode_dir / "summary.json").write_text(json.dumps({
+                "mode": mode, "n_calls": n, "scenario": sc.id,
+                "configured_inputs_ms": {
+                    "asr": latency.asr_ms, "llm_first_token": latency.llm_first_token_ms,
+                    "tts_first_audio": latency.tts_first_audio_ms,
+                } if mode == "configured" else None,
+                "turns": turn_rows,
+            }, indent=2), encoding="utf-8")
 
-        all_summaries[mode] = _summarize(turn_rows, n)
+            all_summaries[mode] = _summarize(turn_rows, n)
+    finally:
+        shutil.rmtree(tmp_db_dir, ignore_errors=True)
 
     text = _write_report(all_summaries, n, sc, latency, out_dir)
-    if own_storage:
-        storage.close()
     return {"summaries": all_summaries, "report": str(out_dir.parent / "latency.md"), "text": text}
 
 

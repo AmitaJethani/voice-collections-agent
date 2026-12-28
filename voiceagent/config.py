@@ -24,6 +24,12 @@ VAD_START_FRAMES = 2  # consecutive voiced frames to open a speech burst
 
 DB_PATH = Path(os.environ.get("VOICEAGENT_DB", str(DATA_DIR / "calls.db")))
 
+# Verification gate limits (RT-01/RT-02): N failures per call close the call;
+# M failures per account within the window lock the account across calls.
+VERIFICATION_MAX_FAILS_PER_CALL = 2
+VERIFICATION_LOCKOUT_MAX_FAILS = 3
+VERIFICATION_LOCKOUT_WINDOW_S = 24 * 60 * 60
+
 
 @dataclass(frozen=True)
 class LatencyConfig:
