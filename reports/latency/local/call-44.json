@@ -1,0 +1,55 @@
+{
+  "call": 44,
+  "call_id": "bench-local-044-1798442483455-706241",
+  "scenario": "BENCH_mixed_call",
+  "mode": "local",
+  "turns": [
+    {
+      "turn_index": 0,
+      "template": true,
+      "barge_in": false,
+      "asr_ms": 0.0024,
+      "llm_ms": 0.0,
+      "tts_ms": 1.2085,
+      "ttfb_ms": 1.2109
+    },
+    {
+      "turn_index": 1,
+      "template": false,
+      "barge_in": false,
+      "asr_ms": 0.0036,
+      "llm_ms": 0.8254,
+      "tts_ms": 0.6397,
+      "ttfb_ms": 1.4687
+    },
+    {
+      "turn_index": 2,
+      "template": false,
+      "barge_in": false,
+      "asr_ms": 0.0033,
+      "llm_ms": 0.8299,
+      "tts_ms": 0.0126,
+      "ttfb_ms": 0.8459
+    },
+    {
+      "turn_index": 3,
+      "template": false,
+      "barge_in": false,
+      "asr_ms": 0.0038,
+      "llm_ms": 1.0128,
+      "tts_ms": 1.9271,
+      "ttfb_ms": 2.9438
+    },
+    {
+      "turn_index": 4,
+      "template": false,
+      "barge_in": false,
+      "asr_ms": 0.0031,
+      "llm_ms": 0.9396,
+      "tts_ms": 1.9071,
+      "ttfb_ms": 2.8498
+    }
+  ],
+  "call_ttfb_p50_ms": 1.4687,
+  "call_ttfb_p95_ms": 2.925
+}

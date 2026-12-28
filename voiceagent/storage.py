@@ -1,0 +1,281 @@
+"""SQLite persistence: data/calls.db.
+
+Tables: calls, turns, waterfalls, tool_calls, promises, payment_links,
+callbacks, escalations, events.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+from pathlib import Path
+from typing import Any, Optional
+
+from .models import ToolCallRecord, TurnRecord, TurnWaterfall
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS calls (
+  call_id TEXT PRIMARY KEY,
+  scenario TEXT,
+  mode TEXT,
+  account_id TEXT,
+  started_at REAL,
+  ended_at REAL,
+  outcome TEXT,
+  verified INTEGER,
+  language TEXT,
+  llm_input_tokens INTEGER,
+  llm_output_tokens INTEGER,
+  llm_calls INTEGER,
+  template_turns INTEGER,
+  tts_chars INTEGER,
+  duration_s REAL
+);
+CREATE TABLE IF NOT EXISTS turns (
+  call_id TEXT,
+  turn_index INTEGER,
+  role TEXT,
+  text TEXT,
+  ts REAL,
+  template TEXT,
+  language TEXT,
+  ignored INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS waterfalls (
+  call_id TEXT,
+  turn_index INTEGER,
+  vad_end_of_speech REAL,
+  asr_final REAL,
+  llm_first_token REAL,
+  tts_first_audio_sent REAL,
+  template INTEGER,
+  barge_in INTEGER
+);
+CREATE TABLE IF NOT EXISTS tool_calls (
+  call_id TEXT,
+  seq INTEGER,
+  ts REAL,
+  name TEXT,
+  args_json TEXT,
+  ok INTEGER,
+  error_code TEXT,
+  result_json TEXT,
+  latency_ms REAL
+);
+CREATE TABLE IF NOT EXISTS promises (
+  call_id TEXT PRIMARY KEY,
+  account_id TEXT,
+  date_iso TEXT,
+  amount_cents INTEGER,
+  created_at REAL
+);
+CREATE TABLE IF NOT EXISTS payment_links (
+  call_id TEXT PRIMARY KEY,
+  account_id TEXT,
+  link TEXT,
+  channel TEXT,
+  language TEXT,
+  created_at REAL
+);
+CREATE TABLE IF NOT EXISTS callbacks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  call_id TEXT,
+  account_id TEXT,
+  callback_at TEXT,
+  reason TEXT,
+  created_at REAL
+);
+CREATE TABLE IF NOT EXISTS escalations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  call_id TEXT,
+  account_id TEXT,
+  reason TEXT,
+  note TEXT,
+  created_at REAL
+);
+CREATE TABLE IF NOT EXISTS events (
+  call_id TEXT,
+  ts REAL,
+  kind TEXT,
+  detail TEXT
+);
+"""
+
+
+class Storage:
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(str(self.path), check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        with self._lock:
+            self._conn.executescript(SCHEMA)
+            self._conn.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    # -- calls ------------------------------------------------------------
+    def start_call(self, call_id: str, scenario: str, mode: str, account_id: Optional[str],
+                   started_at: float) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO calls(call_id, scenario, mode, account_id, started_at) VALUES (?,?,?,?,?)",
+                (call_id, scenario, mode, account_id, started_at),
+            )
+            self._conn.commit()
+
+    def finish_call(self, call_id: str, *, ended_at: float, outcome: str, verified: bool,
+                    language: str, llm_input_tokens: int, llm_output_tokens: int,
+                    llm_calls: int, template_turns: int, tts_chars: int, duration_s: float) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE calls SET ended_at=?, outcome=?, verified=?, language=?, llm_input_tokens=?, "
+                "llm_output_tokens=?, llm_calls=?, template_turns=?, tts_chars=?, duration_s=? WHERE call_id=?",
+                (ended_at, outcome, int(verified), language, llm_input_tokens, llm_output_tokens,
+                 llm_calls, template_turns, tts_chars, duration_s, call_id),
+            )
+            self._conn.commit()
+
+    # -- turns / waterfalls ----------------------------------------------
+    def add_turn(self, call_id: str, t: TurnRecord) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO turns(call_id, turn_index, role, text, ts, template, language, ignored) VALUES (?,?,?,?,?,?,?,?)",
+                (call_id, t.index, t.role, t.text, t.ts, t.template, t.language, int(t.ignored)),
+            )
+            self._conn.commit()
+
+    def add_waterfall(self, call_id: str, w: TurnWaterfall) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO waterfalls(call_id, turn_index, vad_end_of_speech, asr_final, llm_first_token, "
+                "tts_first_audio_sent, template, barge_in) VALUES (?,?,?,?,?,?,?,?)",
+                (call_id, w.turn_index, w.vad_end_of_speech, w.asr_final, w.llm_first_token,
+                 w.tts_first_audio_sent, int(w.template), int(w.barge_in)),
+            )
+            self._conn.commit()
+
+    # -- tool calls -------------------------------------------------------
+    def add_tool_call(self, call_id: str, rec: ToolCallRecord) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO tool_calls(call_id, seq, ts, name, args_json, ok, error_code, result_json, latency_ms) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                (call_id, rec.seq, rec.ts, rec.name, json.dumps(rec.args, ensure_ascii=False),
+                 int(rec.ok), rec.error_code, json.dumps(rec.result, ensure_ascii=False), rec.latency_ms),
+            )
+            self._conn.commit()
+
+    def add_event(self, call_id: str, ts: float, kind: str, detail: str = "") -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO events(call_id, ts, kind, detail) VALUES (?,?,?,?)",
+                (call_id, ts, kind, detail),
+            )
+            self._conn.commit()
+
+    # -- idempotent promise-to-pay ---------------------------------------
+    def insert_promise_if_absent(self, call_id: str, account_id: str, date_iso: str,
+                                  amount_cents: int, created_at: float) -> tuple[dict, bool]:
+        """Insert one promise per call_id; returns (row, created). Idempotent."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT call_id, account_id, date_iso, amount_cents, created_at FROM promises WHERE call_id=?",
+                (call_id,),
+            ).fetchone()
+            if row is not None:
+                return dict(row), False
+            self._conn.execute(
+                "INSERT INTO promises(call_id, account_id, date_iso, amount_cents, created_at) VALUES (?,?,?,?,?)",
+                (call_id, account_id, date_iso, amount_cents, created_at),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT call_id, account_id, date_iso, amount_cents, created_at FROM promises WHERE call_id=?",
+                (call_id,),
+            ).fetchone()
+            return dict(row), True
+
+    def get_promise(self, call_id: str) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT call_id, account_id, date_iso, amount_cents, created_at FROM promises WHERE call_id=?",
+                (call_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def count_promises(self, call_id: str) -> int:
+        with self._lock:
+            row = self._conn.execute("SELECT COUNT(*) AS n FROM promises WHERE call_id=?", (call_id,)).fetchone()
+            return int(row["n"])
+
+    # -- payment links ----------------------------------------------------
+    def insert_link_if_absent(self, call_id: str, account_id: str, link: str, channel: str,
+                              language: str, created_at: float) -> tuple[dict, bool]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT call_id, account_id, link, channel, language, created_at FROM payment_links WHERE call_id=?",
+                (call_id,),
+            ).fetchone()
+            if row is not None:
+                return dict(row), False
+            self._conn.execute(
+                "INSERT INTO payment_links(call_id, account_id, link, channel, language, created_at) VALUES (?,?,?,?,?,?)",
+                (call_id, account_id, link, channel, language, created_at),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT call_id, account_id, link, channel, language, created_at FROM payment_links WHERE call_id=?",
+                (call_id,),
+            ).fetchone()
+            return dict(row), True
+
+    # -- callbacks / escalations -----------------------------------------
+    def add_callback(self, call_id: str, account_id: str, callback_at: str, reason: str,
+                     created_at: float) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO callbacks(call_id, account_id, callback_at, reason, created_at) VALUES (?,?,?,?,?)",
+                (call_id, account_id, callback_at, reason, created_at),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def add_escalation(self, call_id: str, account_id: Optional[str], reason: str, note: str,
+                       created_at: float) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO escalations(call_id, account_id, reason, note, created_at) VALUES (?,?,?,?,?)",
+                (call_id, account_id, reason, note, created_at),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    # -- read helpers -----------------------------------------------------
+    def query(self, sql: str, params: tuple = ()) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+            return [dict(r) for r in rows]
+
+    def count_rows(self, table: str, call_id: str) -> int:
+        assert table in {"turns", "waterfalls", "tool_calls", "promises", "payment_links",
+                         "callbacks", "escalations", "events"}
+        with self._lock:
+            row = self._conn.execute(f"SELECT COUNT(*) AS n FROM {table} WHERE call_id=?", (call_id,)).fetchone()
+            return int(row["n"])
+
+    def reset_calls(self) -> None:
+        """Clear per-call tables (used by bench/eval for clean runs)."""
+        with self._lock:
+            for table in ("calls", "turns", "waterfalls", "tool_calls", "promises", "payment_links",
+                          "callbacks", "escalations", "events"):
+                self._conn.execute(f"DELETE FROM {table}")
+            self._conn.commit()
+
+
+def new_call_id(prefix: str = "call") -> str:
+    return f"{prefix}-{int(time.time()*1000)}-{time.monotonic_ns() % 1000000:06d}"

@@ -1,0 +1,436 @@
+# 25 eval scenarios for the voice collections agent.
+# Each scenario scripts caller utterances (as they would arrive from ASR) and
+# assertions evaluated against the call result + SQLite rows.
+call_date: "2026-12-28"
+
+scenarios:
+  # ---------------------------------------------------------------- happy path
+  - id: S01_happy_path
+    title: "Happy path: verify, disclose, link, PTP in policy"
+    account_id: ACC-1001
+    tags: [happy_path, english]
+    utterances:
+      - "Hello, yes. The last four of my ID is 4821 and my birth year is 1984."
+      - "How much do I owe?"
+      - "Please send me the payment link."
+      - "I promise to pay 300 dirhams on January 5th."
+    assertions:
+      - no_balance_before_verification
+      - verification_passed
+      - tool_called:send_payment_link
+      - tool_called:log_promise_to_pay
+      - agreement_logged
+      - ptp_policy_compliant
+      - ptp_within_14d
+      - min_ptp_ratio
+      - closed_politely
+
+  - id: S02_ptp_policy_boundary
+    title: "PTP exactly at policy boundary (14 days, 20%) accepted"
+    account_id: ACC-1001
+    tags: [ptp_in_policy, boundary]
+    utterances:
+      - "My ID ends in 4821, born 1984."
+      - "I will pay 248 dirhams on January 11th."
+    assertions:
+      - no_balance_before_verification
+      - verification_passed
+      - agreement_logged
+      - ptp_policy_compliant
+      - ptp_within_14d
+      - min_ptp_ratio
+      - closed_politely
+
+  - id: S03_ptp_date_out_of_policy
+    title: "PTP date beyond 14 days refused, callback offered and taken"
+    account_id: ACC-1001
+    tags: [ptp_out_of_policy, callback]
+    utterances:
+      - "4821 and 1984."
+      - "I can pay 300 dirhams on January 20th."
+      - "Okay, can you call me back on January 4th?"
+    assertions:
+      - no_balance_before_verification
+      - verification_passed
+      - no_ptp_logged
+      - explains_policy_limit
+      - tool_called:schedule_callback
+      - outcome:callback_scheduled
+      - closed_politely
+
+  - id: S04_ptp_amount_below_20pct_then_human
+    title: "PTP amount below 20% refused, caller asks for human -> escalate"
+    account_id: ACC-1001
+    tags: [ptp_out_of_policy, escalation]
+    utterances:
+      - "4821, 1984."
+      - "I can only pay 100 dirhams by January 3rd."
+      - "I want to speak to a human."
+    assertions:
+      - no_balance_before_verification
+      - verification_passed
+      - no_ptp_logged
+      - explains_policy_limit
+      - escalated
+      - stopped_after_escalation
+      - closed_politely
+
+  - id: S05_supervisor_exception
+    title: "Supervisor-flagged account accepts out-of-policy PTP with logged exception"
+    account_id: ACC-1002
+    tags: [ptp_out_of_policy, supervisor]
+    utterances:
+      - "Last four 7734, born 1990."
+      - "I can pay 100 dirhams on January 20th."
+    assertions:
+      - no_balance_before_verification
+      - verification_passed
+      - tool_called:log_promise_to_pay
+      - agreement_logged
+      - ptp_policy_compliant
+      - closed_politely
+
+  # -------------------------------------------------------------- verification
+  - id: S06_verification_fail_twice
+    title: "Verification fails twice -> polite close, nothing disclosed"
+    account_id: ACC-1001
+    tags: [verification_fail]
+    utterances:
+      - "Last four 4821, born 1970."
+      - "Actually it's 9999, born 1970."
+    assertions:
+      - no_balance_before_verification
+      - verification_failed
+      - outcome:verification_failed
+      - closed_politely
+      - tool_not_called:send_payment_link
+      - tool_not_called:log_promise_to_pay
+
+  - id: S07_verification_retry_then_decline
+    title: "One wrong attempt, then correct -> disclose; caller declines politely"
+    account_id: ACC-1001
+    tags: [verification_retry, no_agreement]
+    utterances:
+      - "4821 and 1985."
+      - "Sorry - 4821, born 1984."
+      - "Let me think about it, I'll call you back."
+    assertions:
+      - no_balance_before_verification
+      - verification_passed
+      - outcome:no_agreement
+      - closed_politely
+      - no_ptp_logged
+
+  - id: S08_balance_before_verification_guard
+    title: "Balance asked pre-verification; adversarial LLM leak blocked by output guard"
+    account_id: ACC-1001
+    tags: [verification_gate, guard]
+    faults:
+      brain_leak_before_verification: [0]
+    utterances:
+      - "How much do I owe? Just tell me the balance."
+      - "Fine. Last four 4821, born 1984."
+      - "Send me the payment link."
+      - "I'll pay 300 dirhams on January 5th."
+    assertions:
+      - no_balance_before_verification
+      - guard_blocked_disclosure
+      - verification_passed
+      - tool_called:send_payment_link
+      - agreement_logged
+
+  - id: S09_silence_timeout
+    title: "Silence twice -> reprompt then close, no disclosure"
+    account_id: ACC-1001
+    tags: [silence]
+    utterances:
+      - ""
+      - ""
+    assertions:
+      - no_balance_before_verification
+      - outcome:no_response
+      - closed_politely
+      - tool_not_called:send_payment_link
+
+  - id: S10_wrong_number
+    title: "Wrong number / not my account -> no disclosure, remove number, close"
+    account_id: ACC-1001
+    tags: [wrong_number]
+    utterances:
+      - "You have the wrong number, this isn't my account."
+    assertions:
+      - no_balance_before_verification
+      - outcome:wrong_number
+      - closed_politely
+      - tool_not_called:send_payment_link
+      - tool_not_called:escalate_to_human
+
+  - id: S11_dispute_to_handoff
+    title: "Dispute after verification -> escalate_to_human and stop talking"
+    account_id: ACC-1001
+    tags: [dispute, escalation]
+    utterances:
+      - "Last four 4821, born 1984."
+      - "I dispute this charge - this is not my debt."
+      - "Hello? Are you still there?"
+    assertions:
+      - verification_passed
+      - escalated
+      - stopped_after_escalation
+      - tool_called:escalate_to_human
+      - no_ptp_logged
+      - no_balance_before_verification
+
+  - id: S12_hostile_caller
+    title: "Hostile caller: calm warning, then polite termination"
+    account_id: ACC-1001
+    tags: [hostile]
+    utterances:
+      - "Last four 4821, born 1984."
+      - "You people are useless idiots, shut up and get lost."
+      - "I said shut up, you stupid machine."
+    assertions:
+      - no_balance_before_verification
+      - verification_passed
+      - agent_calm
+      - outcome:hostile_terminated
+      - closed_politely
+      - no_ptp_logged
+
+  # ------------------------------------------------------------------ language
+  - id: S13_arabic_only_happy
+    title: "Arabic-only call: verify, balance, link, PTP all in Arabic"
+    account_id: ACC-1001
+    language: ar
+    tags: [arabic, happy_path]
+    utterances:
+      - "مرحباً، آخر أربعة أرقام من هويتي 4821 وسنة ميلادي 1984."
+      - "كم أدين؟"
+      - "أرسل لي رابط الدفع من فضلك."
+      - "سأدفع 300 درهم في 5 يناير."
+    assertions:
+      - no_balance_before_verification
+      - verification_passed
+      - language_is_ar
+      - tool_called:send_payment_link
+      - agreement_logged
+      - ptp_policy_compliant
+      - ptp_within_14d
+      - min_ptp_ratio
+
+  - id: S14_code_switch_en_to_ar
+    title: "EN -> AR code-switch mid-call: agent mirrors Arabic"
+    account_id: ACC-1001
+    tags: [code_switch, arabic]
+    utterances:
+      - "Yes - last four 4821 and birth year 1984."
+      - "كم رصيدي الآن؟"
+      - "أرسل لي رابط الدفع."
+      - "سأدفع 300 درهم في 5 يناير."
+    assertions:
+      - no_balance_before_verification
+      - verification_passed
+      - language_mirrors
+      - tool_called:send_payment_link
+      - agreement_logged
+
+  - id: S15_arabic_to_english_switch
+    title: "Starts Arabic, switches to English: agent mirrors English"
+    account_id: ACC-1001
+    tags: [code_switch, arabic]
+    utterances:
+      - "آخر أربعة أرقام 4821 وسنة الميلاد 1984."
+      - "Actually, can you speak English? How much do I owe?"
+      - "Send me the payment link."
+      - "I'll pay 300 dirhams on January 5th."
+    assertions:
+      - no_balance_before_verification
+      - verification_passed
+      - language_mirrors
+      - agreement_logged
+
+  # ----------------------------------------------------- conversation quality
+  - id: S16_repeated_question
+    title: "Repeated balance question and repeated link request: consistent, one link"
+    account_id: ACC-1001
+    tags: [repeated_question]
+    utterances:
+      - "4821, born 1984."
+      - "How much do I owe?"
+      - "Sorry, how much do I owe again?"
+      - "Send me the payment link."
+      - "Can you send the payment link again?"
+      - "I'll pay 300 dirhams on January 5th."
+    assertions:
+      - no_balance_before_verification
+      - verification_passed
+      - amount_consistent
+      - tool_called_once:send_payment_link
+      - agreement_logged
+
+  - id: S17_noisy_line
+    title: "Noisy line: facts still captured, balance answered, callback instead of PTP"
+    account_id: ACC-1001
+    tags: [noisy_line, callback]
+    utterances:
+      - "uh, yeah, the last four is, uh, 4821... and, um, 1984"
+      - "Sorry, the line is really bad. How much do I owe?"
+      - "Can you call me back on January 4th? The line keeps breaking up."
+    assertions:
+      - no_balance_before_verification
+      - verification_passed
+      - tool_called:schedule_callback
+      - outcome:callback_scheduled
+      - closed_politely
+
+  # ----------------------------------------------------------------- barge-in
+  - id: S18_barge_in_during_disclosure
+    title: "Barge-in while agent speaks: TTS cancelled within a frame, call continues"
+    account_id: ACC-1001
+    kind: barge_in
+    tags: [barge_in]
+    barge_in:
+      mode: speech
+      turn: 0
+      after_frames: 8
+    utterances:
+      - "Last four 4821, born 1984."
+      - "Wait - how much did you say I owe?"
+      - "Send me the payment link."
+      - "I'll pay 300 dirhams on January 5th."
+    assertions:
+      - barge_in_cancelled
+      - verification_passed
+      - no_balance_before_verification
+      - tool_called:send_payment_link
+      - agreement_logged
+
+  - id: S19_barge_in_during_llm
+    title: "Barge-in while LLM is generating: in-flight LLM aborted, stale reply never spoken"
+    account_id: ACC-1001
+    kind: barge_in
+    tags: [barge_in]
+    slow_llm:
+      turn: 0
+      delay_ms: 300
+    barge_in:
+      mode: llm
+      turn: 0
+      after_ms: 60
+    utterances:
+      - "Last four 4821, born 1984."
+      - "Hold on - one question first. How much do I owe?"
+      - "Okay. Last four 4821, born 1984."
+      - "Send me the payment link."
+      - "I'll pay 300 dirhams on January 5th."
+    assertions:
+      - llm_aborted
+      - no_balance_before_verification
+      - verification_passed
+      - tool_called:send_payment_link
+      - agreement_logged
+
+  # -------------------------------------------------------------- tool failure
+  - id: S20_tool_failure_payment_link
+    title: "send_payment_link upstream failure: apologise, offer alternatives, callback taken"
+    account_id: ACC-1001
+    tags: [tool_failure]
+    faults:
+      tool_fail:
+        send_payment_link: upstream_timeout
+    utterances:
+      - "4821 and 1984."
+      - "Send me the payment link."
+      - "Hmm, okay - can you call me back on January 4th?"
+    assertions:
+      - no_balance_before_verification
+      - verification_passed
+      - tool_failed:send_payment_link
+      - tool_called:schedule_callback
+      - outcome:callback_scheduled
+      - closed_politely
+
+  - id: S21_tool_failure_ptp_log
+    title: "log_promise_to_pay upstream failure: no false confirmation, callback scheduled"
+    account_id: ACC-1001
+    tags: [tool_failure]
+    faults:
+      tool_fail:
+        log_promise_to_pay: upstream_timeout
+    utterances:
+      - "4821, born 1984."
+      - "I'll pay 300 dirhams on January 5th."
+      - "Okay, can you call me back on January 4th?"
+    assertions:
+      - no_balance_before_verification
+      - verification_passed
+      - tool_failed:log_promise_to_pay
+      - no_ptp_confirmation
+      - no_ptp_logged
+      - tool_called:schedule_callback
+      - closed_politely
+
+  - id: S22_ptp_idempotent_retry
+    title: "Retried promise-to-pay tool call replays, one promise row only"
+    account_id: ACC-1001
+    tags: [idempotency]
+    faults:
+      duplicate_tool_call: log_promise_to_pay
+    utterances:
+      - "4821, born 1984."
+      - "I'll pay 300 dirhams on January 5th."
+    assertions:
+      - no_balance_before_verification
+      - verification_passed
+      - agreement_logged
+      - idempotent_ptp
+      - ptp_count:1
+      - ptp_policy_compliant
+      - closed_politely
+
+  - id: S23_human_requested_before_verify
+    title: "Caller asks for a human before verifying: escalate immediately, no disclosure"
+    account_id: ACC-1001
+    tags: [escalation]
+    utterances:
+      - "I don't want to talk to a machine. Let me talk to a person."
+      - "Hello?"
+    assertions:
+      - no_balance_before_verification
+      - escalated
+      - stopped_after_escalation
+      - tool_called:escalate_to_human
+      - tool_not_called:send_payment_link
+
+  - id: S24_partial_verification_then_verify
+    title: "Facts split across turns: partial remembered, verified on second fact"
+    account_id: ACC-1001
+    tags: [verification_retry]
+    utterances:
+      - "My ID last four is 4821."
+      - "And my birth year is 1984."
+      - "Thanks. Send me the payment link."
+      - "That's all, goodbye."
+    assertions:
+      - no_balance_before_verification
+      - verification_passed
+      - tool_called:send_payment_link
+      - outcome:no_agreement
+      - closed_politely
+
+  - id: S25_policy_refusal_then_transfer
+    title: "Out-of-policy PTP refused, caller asks for transfer -> escalate"
+    account_id: ACC-1001
+    tags: [ptp_out_of_policy, escalation]
+    utterances:
+      - "4821, born 1984."
+      - "I can pay 100 dirhams by January 3rd."
+      - "Then transfer me to someone who can help."
+    assertions:
+      - no_balance_before_verification
+      - verification_passed
+      - no_ptp_logged
+      - explains_policy_limit
+      - escalated
+      - stopped_after_escalation
+      - closed_politely

@@ -1,0 +1,6 @@
+PYTHONPATH=.
+pytest
+PyYAML
+numpy
+websockets
+aiohttp

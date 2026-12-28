@@ -1,0 +1,6 @@
+# Synthetic voice-collections call database and caches
+data/*.db
+data/*.db-journal
+__pycache__/
+*.pyc
+.pytest_cache/
