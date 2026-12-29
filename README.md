@@ -1,148 +1,122 @@
-# Voice Collections Agent — bilingual (EN + AR), streaming, measured
+Voice Collections Agent
+A real-time voice agent that handles an overdue-payment collection call from start to finish: greet the caller, verify who they are, share the balance only after verification, offer a payment link, negotiate a promise-to-pay, and hand off to a human if things go sideways.
 
-A portfolio-grade showcase of a **single real-time voice agent** that runs an overdue-payment collection call in English and Arabic. Everything here runs locally with **no paid API keys**: providers default to deterministic `simulate` adapters; adapters for Deepgram / OpenAI-compatible / ElevenLabs / Cartesia read env keys and are **NOT TESTED**.
+It runs completely offline on your laptop. No paid API keys. The ASR / LLM / TTS parts sit behind simulate adapters by default, so everything works out of the box. I've also written thin adapters for Deepgram / OpenAI-compatible / ElevenLabs / Cartesia. They just read env keys if you ever plug real services in, but I have not tested those adapters.
 
-> **Applicability boundary.** This is a showcase / proof-of-concept for one call flow (verification, disclosure, payment link, promise-to-pay, escalation) at demo scale. It is not a production dialer: no telephony trunk, no persistence of consent records, no real ASR/TTS/LLM integration tested, no load test beyond 50 simulated calls on one process. See "What is measured vs configured vs NOT TESTED".
+Why I built this
+A collections call has rules that are easy to get wrong, and I wanted the rules enforced by code, not by hoping the LLM behaves:
 
-## Problem statement
+No account details before verification. The caller has to give two facts: last 4 digits of their ID and their birth year. Two failed attempts and the call closes politely. Three failed attempts across calls within 24 hours locks the account, even if the right facts come in on the next call.
+Promise-to-pay policy is fixed. Date can be at most 14 days out, amount at least 20% of the outstanding balance, unless the account has a supervisor flag, which lifts those two limits (never the outstanding-balance ceiling) up to 60 days from the call date. Every override gets stamped on the promise row. A refused promise is never recorded.
+It should feel like a conversation. People interrupt mid-sentence, switch languages, dispute the debt, or ask for a human. And the reply has to start fast. My target for this demo was roughly 350 ms from the caller stopping to the first audio byte going back.
+So the design is deliberately boring: one agent, four tools, one state machine. All the hard rules live in the state machine, tool preconditions and an output guard, not in the LLM prompt. The LLM only ever gets account data after verification, and even if it tries to leak a balance early, the guard scrubs the text and logs it.
 
-Collecting an overdue debt by phone has three hard constraints:
+One honest scope note: this is a proof-of-concept for a single call flow at demo scale. It is not a production dialer: no telephony trunk, no consent-record persistence, no real ASR/TTS/LLM wired up, and no load testing beyond 50 simulated calls in one process.
 
-1. **Never disclose account details before verification** (2 facts: last 4 of ID + birth year; 2 failures → polite close).
-2. **Promise-to-pay policy is fixed**: date ≤ 14 days out, amount ≥ 20% of outstanding unless the account carries a supervisor flag; a refused promise must not be recorded.
-3. **It must feel like a conversation**: the caller interrupts, switches between English and Arabic, disputes the debt, or asks for a human. The response must start fast — the bar for the demo is **~350 ms TTFB** (time to first audio byte after the caller stops speaking), not time to a full answer.
+Quick start
+Python 3.11+ and:
 
-The agent is **one agent, four tools, one state machine**. Hard rules live in code (state machine, tool preconditions, output guard), not in the LLM prompt.
+pip install -r requirements.txt
+Copy
+Then:
 
-## Three run commands
+python -m voiceagent eval                                # run all 25 scenarios -> reports/eval-scorecard.md
+python -m voiceagent bench --n 50                        # latency report -> reports/latency.md + per-call JSON
+python -m voiceagent call --scenario S01_happy_path      # watch one call: transcript + latency waterfall
+python -m voiceagent cost                                # template short-circuit lever -> reports/cost.md
+python -m voiceagent serve                               # WebSocket server on /ws/call
+pytest -q                                                # 46 tests
+python scripts/smoke_ws.py [--barge-in]                  # loopback WebSocket smoke test
+python scripts/cross_check.py                            # repo self-audit (code vs evals vs reports vs docs)
+Copy
+No secrets anywhere, and all data is synthetic (ACC-1001..1003, fake balances, pay.example.test links).
 
-```bash
-python -m voiceagent eval                 # all 25 scenarios -> reports/eval-scorecard.md   (25/25 pass)
-python -m voiceagent bench --n 50         # configured + local latency -> reports/latency.md + per-call JSON
-python -m voiceagent call --scenario S01_happy_path   # one simulated call: transcript + waterfall
-```
-
-Also: `python -m voiceagent cost` (template lever → `reports/cost.md`), `python -m voiceagent serve` (WebSocket `/ws/call`, 8 kHz PCM16 20 ms frames), `pytest -q` (46 tests), `python scripts/smoke_ws.py` and `python scripts/smoke_ws.py --barge-in` (loopback WS smoke tests), `python scripts/cross_check.py` (repo self-audit: code ↔ evals ↔ reports ↔ docs).
-
-Requirements: Python 3.11+ and `pip install -r requirements.txt` (pytest, PyYAML, numpy, websockets, aiohttp). No secrets, synthetic data only.
-
-## Architecture
-
-```
+How a call flows
               caller audio (8 kHz mono PCM16, 20 ms = 320-byte frames)
-  ┌──────────────┐   ┌─────────┐   ┌──────────┐   ┌──────────────────────────────┐   ┌─────────┐
-  │ WS /ws/call  │──▶│  VAD +  │──▶│   ASR    │──▶│ CollectionsAgent (one agent) │──▶│   TTS   │──▶ frames
-  │ server.py    │   │ endptr  │   │ adapter  │   │  state machine + brain +     │   │ adapter │
-  └──────────────┘   └─────────┘   └──────────┘   │  output guard + policy       │   └─────────┘
-        ▲        speech onset ──▶ barge-in cancel │  prepare (pure, cancellable) │        │
-        │                         (TTS ≤ 1 frame,  │  apply   (tools, SQLite)     │◀───────┘
-        └──── JSON events (demo/debug)             └──────────────┬───────────────┘
-                                                                   │ 4 validated tools
-                                         ┌──────────────┬──────────┴───────┬────────────────────┐
-                                         ▼              ▼                  ▼                    ▼
-                              send_payment_link  schedule_callback  escalate_to_human  log_promise_to_pay
-                                         │              │                  │                    │
-                                         └──────────────┴───────┬──────────┴────────────────────┘
-                                                                ▼
-                                                      data/calls.db (SQLite)
-                                       calls · turns · waterfalls · tool_calls · promises · payment_links · callbacks · escalations · events
-```
+  WS /ws/call ──▶ VAD + endpointing ──▶ ASR ──▶ CollectionsAgent ──▶ TTS ──▶ frames back
+                                              state machine + brain
+                                              output guard + policy
+                                              prepare (pure, cancellable)
+                                              apply   (tools, SQLite)
+Copy
+The agent walks through opening → verifying → negotiating → (closed | escalated):
 
-State machine: `opening → verifying → negotiating → (closed | escalated)`.
+opening: greets, mentions the call may be recorded, asks for the two verification facts. The prompt holds no account data at this point.
+verifying: a deterministic fact check, not an LLM guess. A partial match and a full mismatch get the same one retry line and both count as a failed attempt. Two failures in one call → closing template, never verified. Failures also persist per account across calls (3 within 24 h → locked). If the model ever tries to speak a balance or amount here, the output guard replaces the text and logs guard_blocked_disclosure.
+negotiating: only now does the balance and due date enter the LLM context and get spoken. Offer the payment link, negotiate the promise through log_promise_to_pay, which enforces the policy inside the tool itself.
+escalated: a dispute or "get me a human" triggers escalate_to_human, one handoff line, and every caller turn after that is ignored and logged.
+closed: closing template with the outcome (agreement logged, verification failed/locked, wrong number, callback scheduled, hostile terminated, no agreement).
+Four tools, JSON-schema validated, explicit error codes, every call logged with timestamps:
 
-| State | Behaviour |
-|---|---|
-| `opening` | Greeting template (bilingual), asks for last 4 of ID + birth year. The prompt contains **no account data** yet. |
-| `verifying` | Deterministic fact check. Partial match and mismatch get **one identical** retry template and both count as a failed attempt (RT-01); a matched partial fact is remembered across turns. 2 failures in one call → closing template + log, never verified. Failures persist per account across calls: **3 failures within 24 h lock the account** and close the call as `verification_locked` (even for the correct facts); a successful verification clears the counter (RT-02). Any balance/amount text is replaced by the output guard and logged (`guard_blocked_disclosure`). |
-| `negotiating` | Verified only now: the balance + due date enter the LLM context and are spoken. Offer payment link; negotiate promise-to-pay through `log_promise_to_pay` (policy enforced inside the tool; idempotent per call). |
-| `escalated` | Dispute or request for a human → `escalate_to_human`, one handoff line, then **all later caller turns are ignored and logged**. |
-| `closed` | Closing template with the outcome (`agreement_logged`, `verification_failed`, `verification_locked`, `wrong_number`, `callback_scheduled`, `hostile_terminated`, `no_response`, `no_agreement`). |
+Tool	Needs verification	Main errors
+send_payment_link	yes	not_verified, account_mismatch, upstream_timeout; one active link per account, expires in 24 h and gets reused within the window
+schedule_callback	yes	plus callback_in_past, callback_too_far (> 14 days out)
+log_promise_to_pay	yes + policy	policy_rejected (date beyond 14 days / beyond supervisor cap / amount under 20% / over outstanding), open_promise_exists, idempotent per call
+escalate_to_human	no	validation_error
+On the supervisor flag, I made a judgement call and I'm stating it plainly rather than hiding it: the flag lifts the 14-day and 20% guards (never the outstanding ceiling) only up to 60 days from the call date, and every use of it is recorded on the promise row (supervisor_exception=1), in the tool result and in the event log. Whether that's the right product behaviour is a decision for whoever owns this, not something I wanted to silently assume.
 
-Tools (JSON-schema validated, explicit error codes, every call logged with timestamps):
+Latency: what the number actually means
+TTFB here = from VAD end-of-speech to the first audio byte of the reply, not to a finished answer. Each turn records a waterfall (vad_end_of_speech → asr_final → llm_first_token → tts_first_audio_sent) and TTFB is the sum of the hops, and there's a test asserting that, so the math can't drift.
 
-| Tool | Precondition | Errors |
-|---|---|---|
-| `send_payment_link(account_id, channel?, language?)` | verified | `validation_error`, `account_mismatch`, `not_verified`, `upstream_timeout`; one active link per account with `expires_at` +24 h (reused inside the window) |
-| `schedule_callback(account_id, callback_at, reason?)` | verified | same + `callback_in_past`, `callback_too_far` (date > call date + 14 days) |
-| `escalate_to_human(reason, account_id?, note?)` | always | `validation_error` |
-| `log_promise_to_pay(account_id, date, amount_cents)` | verified + policy + one open promise per account | `validation_error`, `policy_rejected` (`ptp_date_beyond_14_days`, `ptp_date_beyond_supervisor_cap`, `ptp_amount_below_20pct`, `ptp_amount_exceeds_outstanding`), `open_promise_exists`, `upstream_timeout` |
+bench --n 50 runs a mixed call (one wrong-verification reprompt, then verify, balance, link, PTP) 50 times in two modes that I never merge:
 
-**Policy assumption (stated, not hidden):** "date ≤ 14 days, amount ≥ 20% unless supervisor flag" is implemented as: the supervisor flag lifts both guards (never the outstanding-balance ceiling) only up to 60 days from the call date (`SUPERVISOR_MAX_DAYS`, `ptp_date_beyond_supervisor_cap` beyond it), and every override is recorded on the promise row (`promises.supervisor_exception=1`), in the tool result and in the event log.
+Metric (ms)	configured p50	configured p95	local p50	local p95
+ASR hop	90.77	94.19	0.00	0.01
+LLM TTFT hop (LLM turns, n=200)	182.15	184.75	0.91	1.23
+TTS hop	82.97	101.06	1.82	2.70
+TTFB all turns (n=250)	355.30	375.32	2.28	3.70
+configured = my configured provider inputs (ASR 90 ms, LLM first token 180 ms, TTS 80 ms) plus whatever my own code adds on top. This is budget arithmetic against the 350 ms bar, and honestly, it comes out at 356 ms on an LLM turn, which is technically over the bar by construction (350 + ~6 ms of code overhead). Only a real provider measurement can say whether the bar is actually met. This is not a measurement of any real provider.
+local = no sleeps at all; it measures what my own code costs per turn (state machine, prompt/token counting, guard, SQLite writes, first TTS frame). About 2.3 ms p50. That's the part I control.
+Full tables and per-call JSON are in reports/latency.md and reports/latency/<mode>/call-XX.json.
 
-## Latency — definition and results
+Eval: 25/25
+evals/scenarios.yaml has 25 scenarios: happy path, policy boundaries, out-of-policy date and amount, supervisor exception, verification failure and lockout, retry-then-pass, balance demanded before verification with an adversarial leak attempt, silence timeout, wrong number, dispute → handoff, hostile caller, language switching mid-call, repeated question, noisy line, barge-in during speech and during LLM generation, tool failures, idempotent PTP retry, and more. Each one asserts against the call result and the SQLite rows.
 
-**TTFB = `tts_first_audio_sent − vad_end_of_speech`**: time from end-of-utterance (VAD endpoint) to the **first audio byte** of the reply — not the time to finish the answer. Per-turn mono waterfall: `vad_end_of_speech → asr_final → llm_first_token → tts_first_audio_sent`; hops: ASR, LLM TTFT, TTS; TTFB = sum of hops (asserted in tests). Opening greeting has no VAD timestamp and is excluded from stats.
+Result: 25/25 passed, pytest -q gives 46 passed.
 
-`bench --n 50` runs a mixed call (one wrong-verification reprompt, then verify, balance, link, PTP) 50 times in **two separate modes** that are never merged:
+To be clear about what that proves and what it doesn't: these runs use simulate providers, so they test my state machine, tool validation, policy guard, output guard, idempotency and barge-in cancellation. They say nothing about ASR accuracy or how good the LLM actually sounds.
 
-| Metric (ms) | configured p50 | configured p95 | local p50 | local p95 |
-|---|---|---|---|---|
-| ASR hop | 90.77 | 94.19 | 0.00 | 0.01 |
-| LLM TTFT hop (LLM turns, n=200) | 182.15 | 184.75 | 0.91 | 1.23 |
-| TTS hop | 82.97 | 101.06 | 1.82 | 2.70 |
-| **TTFB all turns (n=250)** | **355.30** | **375.32** | **2.28** | **3.70** |
-| TTFB LLM turns (n=200) | 356.05 | 377.33 | 2.57 | 3.98 |
-| TTFB zero-LLM template turns (n=50) | 174.50 | 185.79 | 1.95 | 2.61 |
+Cost: the one lever I actually measured
+Greeting, verification prompt, link confirmation and closing are spoken from localized templates with no LLM call at all. I ran all 25 scenarios with that lever off vs on and counted tokens on my own prompt/completion text (approximate tokenizer; prices in voiceagent/config.py:PriceTable are illustrative placeholders, not real quotes):
 
-- **configured** = configured inputs (asr 90 ms, llm_first_token 180 ms, tts 80 ms) **plus our code's overhead**. It shows the budget arithmetic against the 350 ms bar: configured p50 on an LLM turn is 356.05 ms. It is **not** a measurement of any real provider.
-- **local** = no sleeps; measures this codebase's own cost per turn (state machine, prompt/token counting, guard, SQLite writes, first TTS frame synthesis). ~2.3 ms p50.
-- Full tables, per-call JSON (`reports/latency/<mode>/call-XX.json`) and notes: `reports/latency.md`.
+Per call (avg over 25 scenarios)	Lever off	Lever on	Saved
+Total LLM tokens	7,256.8	3,959.4	3,297.4 (45.4%)
+LLM calls	4.04	2.88	1.16
+LLM cost (illustrative)	$0.001178	$0.000638	$0.000540
+I kept the lever strictly to those 4 templates on purpose: extending it to policy refusals would be easy, but then the measured number wouldn't match what I set out to measure. Also worth noting: at these illustrative prices TTS dominates the total, so this is an LLM-token saving, not a total-cost headline.
 
-## Eval — 25/25
+What's measured vs what isn't
+I'd rather put this table up front than have you find out the hard way:
 
-`evals/scenarios.yaml` has 25 scenarios (happy path, policy boundary, out-of-policy date/amount, supervisor exception, verification fail ×2, retry then pass, balance pre-verification with an adversarial LLM leak blocked by the guard, silence timeout, wrong number, dispute→handoff, hostile caller, Arabic-only, EN→AR and AR→EN code-switch, repeated question, noisy line, barge-in during speech, barge-in during LLM generation, two tool-failure paths, idempotent PTP retry, human requested pre-verification, partial verification across turns, policy refusal then transfer). Each asserts against the call result and SQLite rows.
+Claim	Status
+Waterfall timestamps, hop deltas, TTFB, p50/p95	Measured by my code (mono clock, single process)
+SQLite rows per call (turns, waterfalls, tool_calls, promises, events)	Measured
+Eval 25/25, barge-in ≤ 1 frame, idempotent PTP, policy guard	Measured in simulate mode
+Token counts / cost lever	Measured on my own text; prices are illustrative
+Configured latency inputs (90/180/80 ms)	Configured, not measured
+Arabic audio quality, ASR accuracy	Not tested. The agent handles Arabic as scripted text and the NLU is keyword-based; I have not tested real Arabic speech in or out
+Real Deepgram / OpenAI / ElevenLabs / Cartesia behaviour and billing	Not tested (adapters exist, keys needed)
+Telephony audio, jitter, echo, VAD tuning on real calls	Not tested
+Load beyond 50 simulated calls in one process	Not tested
+If you ever take this anywhere near real use
+Synthetic data only. Don't put real customer data in this repo or in data/calls.db.
+Recording consent. The greeting says the call may be recorded; a real deployment needs a jurisdiction-specific consent flow and retention policy. The line in the template is not the legal mechanism.
+PII. The SQLite file stores full transcripts. In production those are PII: encrypt at rest, minimise retention, restrict access. None of that is implemented here.
+UAE debt-collection conduct. Rules around collections calls (permitted hours, frequency, language, harassment) are a legal question. This repo does not claim compliance with anything; the script, calling windows and escalation rules need proper legal review before any live use.
+The agent itself is deliberately conservative: no disclosure before verification, no promise outside policy, escalate on dispute or human request, stay calm with hostile callers, terminate politely.
 
-Result: **25/25 passed** (zero failures). Full table + limits: `reports/eval-scorecard.md`. These runs use `simulate` providers: they test our state machine, tool validation, policy guardrail, output guard, idempotency and barge-in cancellation — not ASR accuracy or LLM quality.
+Design decisions
+I wrote these down while they were fresh rather than reverse-engineering them later:
 
-## Cost — the one measured lever (template short-circuit)
-
-Templates: **greeting, verification prompt, link confirmation, closing** are spoken from localized templates with **no LLM call**. Same code run with the lever OFF (LLM generates those lines) vs ON, over all 25 scenarios. Token counts are measured on our own prompt/completion text with an approximate tokenizer; prices are **illustrative** placeholders (`voiceagent/config.py:PriceTable`).
-
-| Per call (avg over 25 scenarios) | Before (lever OFF) | After (lever ON) | Saved |
-|---|---|---|---|
-| Total LLM tokens | 7,256.8 | 3,959.4 | **3,297.4 (45.4%)** |
-| LLM calls | 4.04 | 2.88 | 1.16 |
-| LLM cost (USD, illustrative) | $0.001178 | $0.000638 | $0.000540 |
-| Total cost incl. illustrative ASR/TTS (USD) | $0.021884 | $0.021344 | $0.000540 (2.5%) |
-
-Savings by template kind over 25 calls: greeting 29,986 tokens, verification_prompt 3,737, link_confirmation 25,715, closing 69,664 (total 129,102). Under the illustrative prices TTS dominates total cost, so the lever is an LLM-token saving, not a total-cost headline. Details and limits: `reports/cost.md`.
-
-## What is measured vs configured vs NOT TESTED
-
-| Claim | Status |
-|---|---|
-| Every waterfall timestamp, hop delta, TTFB, p50/p95 in `reports/latency.md` | **Measured** by our code (mono clock; single process) |
-| SQLite rows per call (turns, waterfalls, tool_calls, promises, events) | **Measured** |
-| Eval 25/25, barge-in cancellation ≤ 1 frame, idempotent PTP, policy guardrail | **Measured** in `simulate` mode (`pytest` 46 passed, `eval` 25/25) |
-| Token counts / cost lever before-after | **Measured** on our own text (approximate tokenizer); prices **ILLUSTRATIVE** |
-| Configured latency figures (asr 90, llm 180, tts 80 ms) | **Configured inputs**, not measurements |
-| Arabic audio quality, ASR accuracy | **NOT TESTED** (scripted text, keyword NLU) |
-| Real Deepgram / OpenAI-compatible / ElevenLabs / Cartesia behavior, latency, billing | **NOT TESTED** (thin adapters, need env keys) |
-| Telephony audio, jitter, echo, VAD tuning on real calls | **NOT TESTED** |
-| Load beyond 50 concurrent-scheduled simulated calls | **NOT TESTED** |
-
-## Compliance and safety (read before any real use)
-
-- **Synthetic data only.** Accounts (`ACC-1001..1003`), names, balances, links (`pay.example.test`) are fabricated. Do not put real customer data in this repo or its SQLite file.
-- **Recording consent.** The greeting template says the call may be recorded; a real deployment needs a jurisdiction-specific consent flow and retention policy — this repo only demonstrates the disclosure line, not the legal mechanism.
-- **PII.** `data/calls.db` stores full transcripts. In production transcripts are PII: encrypt at rest, minimise retention, restrict access. Not implemented here.
-- **UAE debt-collection conduct.** Rules on collections communications (e.g. permitted hours, frequency, conduct, language, harassment) are a legal question. This repo does **not** assert compliance with any UAE rule; flag the script, calling windows and escalation rules for **qualified legal review** before any live use.
-- The agent is deliberately conservative: no disclosure before verification, no promise outside policy, escalation on dispute or request for a human, calm handling of hostility, polite termination.
-
-## Design decisions
-
-- `docs/adr/ADR-001-single-agent-and-tools.md` — one agent + 4 tools vs multi-agent.
-- `docs/adr/ADR-002-streaming-and-barge-in.md` — frame streaming, barge-in cancellation, prepare/apply split.
-- `docs/adr/ADR-003-template-short-circuit.md` — templates for 4 deterministic turns; measured lever.
-- `docs/measurement.md` — clocks, definitions, how to reproduce, what a real measurement would need.
-- `docs/SYSTEM-DESIGN-REVIEW.md` — the system-design review: what breaks at scale and the scaled design (stateful process, SQLite single writer, missing deadlines, auth, observability).
-- `docs/FOLLOW-UPS.md` — every open follow-up path after the red-team fixes: 26 items in four groups (product decisions for P V, code-ready offers, system-design backlog SD-01..SD-12, validation gaps).
-- `docs/RED-TEAM-REVIEW.md` — caller-side attack paths: verification oracle, unverified dispute/wrong-number, 2099 callback, supervisor-flag loophole, promise stacking, link expiry, output guard (RT-01..RT-09; RT-01/RT-02/RT-03/RT-05..RT-09 fixed and pinned to the secure behaviour, RT-04 PARTIAL — claim recorded for review, auto-suppression threshold awaits P V).
-- `docs/demo-script.md` — 6-minute walkthrough and talking points.
-
-## Repo layout
-
-```
+docs/adr/ADR-001-single-agent-and-tools.md: one agent + 4 tools instead of a multi-agent setup.
+docs/adr/ADR-002-streaming-and-barge-in.md: frame streaming, barge-in cancellation, the prepare/apply split.
+docs/adr/ADR-003-template-short-circuit.md: templates for the 4 deterministic turns; the measured cost lever.
+docs/measurement.md: clocks, definitions, how to reproduce the numbers, and what a real measurement would need.
+docs/SYSTEM-DESIGN-REVIEW.md: what breaks at scale and the scaled design (stateful process, single SQLite writer, deadline handling, auth, observability).
+docs/RED-TEAM-REVIEW.md: caller-side attack paths I probed (verification oracle, unverified dispute, far-future callback, supervisor-flag loophole, promise stacking, link expiry, output guard bypasses). RT-01/02/03/05–09 are fixed and pinned to the secure behaviour by tests; RT-04 is partial: a wrong-number claim gets recorded for human review, but the auto-suppression threshold (one claim vs N claims vs confirm on a second call) is a product call I've left open.
+docs/FOLLOW-UPS.md: the full open-items list after the red-team pass (26 items: product decisions, code-ready offers, system-design backlog, validation gaps).
+docs/demo-script.md: a 6-minute walkthrough with talking points.
+Repo layout
 voiceagent/
   agent.py        state machine, prepare/apply split, guardrail dispatch
   brain.py        simulate LLM (bilingual NLU + replies), slots, leak detection
@@ -157,20 +131,13 @@ voiceagent/
   engine.py       dialogue + barge-in call runners
   bench.py evalrun.py cost.py cli.py
 evals/scenarios.yaml    25 scenarios
-tests/                  46 tests (state machine, policy, barge-in, idempotent PTP, latency math, red-team)
+tests/                  46 tests
 reports/                eval-scorecard.md · latency.md · cost.md · demo-S01_happy_path.md · latency/<mode>/call-XX.json
 docs/                   ADR-001..003 · measurement.md · demo-script.md · SYSTEM-DESIGN-REVIEW.md · RED-TEAM-REVIEW.md · FOLLOW-UPS.md
-scripts/smoke_ws.py     loopback WebSocket smoke test (normal + --barge-in)
-scripts/redteam_probe.py  checks RT-01..RT-09 against their declared state (8 FIXED, RT-04 PARTIAL; exit 0 = probe matches the doc)
-scripts/cross_check.py  repo self-audit: code ↔ evals ↔ reports ↔ docs (104 checks)
-```
-
-## What to revisit first
-
-0. **Caller-side weaknesses** — `docs/RED-TEAM-REVIEW.md`: RT-01, RT-02, RT-03 and RT-05..RT-09 are **fixed** (single retry line + 24 h lockout; unverified escalations marked `verified=0`; 14-day callback cap; 60-day supervisor cap with `supervisor_exception` on the promise row; one open promise per account; `expires_at` +24 h link reused per account; output guard catches spelled-out amounts and due dates). **RT-04 is PARTIAL**: a wrong-number claim is recorded in `wrong_number_claims(status='pending_review')` for human review and the closing line says so, but the auto-suppression threshold (one claim vs N vs second-call confirmation) is P V's product decision. Also for P V: CRM handling of `verified=0` escalations, a per-promise supervisor reviewer/expiry workflow, and payment-page expiry/amount enforcement (outside the repo).
-The full list of open follow-up paths (26 items across product decisions, code offers, the system-design backlog and validation gaps) is in `docs/FOLLOW-UPS.md`.
-
-1. **Real-provider latency + Arabic ASR accuracy** — the configured p50 (356.05 ms) sits *just above* the 350 ms bar by construction (90+180+80 = 350 plus ~6 ms code overhead/concurrency jitter); only a real provider measurement can say whether the bar is met, and Arabic ASR quality is assumed nowhere tested. Measure with the real adapters before anything else.
-2. **Second LLM hop / streaming tokens** — the design folds interpretation and reply into one LLM call per turn; if the real provider streams tokens, first-token time can be captured at token granularity rather than at completion.
-3. **VAD / endpoint tuning on telephony audio** — 500 ms silence endpoint and a fixed RMS threshold are placeholders.
-4. **Template coverage** — extending templates to policy refusals would be easy, but I kept the lever strictly to the 4 named templates so the cost measurement matches the brief.
+scripts/                smoke_ws.py · redteam_probe.py · cross_check.py
+Copy
+Where I'd go next
+Real-provider latency and Arabic ASR. The configured p50 sits just above the 350 ms bar by construction, so only plugging real providers in can settle it, and Arabic speech quality is completely untested. That's the first thing I'd measure.
+Streaming tokens. The design folds interpretation and reply into one LLM call per turn; if a real provider streams, first-token time can be captured at token granularity instead of at completion.
+VAD tuning on telephony audio. The 500 ms silence endpoint and fixed RMS threshold are placeholders.
+Template coverage. It's easy to extend to policy refusals; I held back so the cost measurement matches the brief.

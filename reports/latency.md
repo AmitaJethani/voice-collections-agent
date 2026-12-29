@@ -14,12 +14,12 @@ CONFIGURED delays are inputs: asr 90 ms, llm_first_token 180 ms, tts 80 ms. Numb
 
 | Metric (ms) | n | p50 | p95 | min | max | mean |
 |---|---|---|---|---|---|---|
-| ASR hop (vad_end -> asr_final) | 250 | 90.77 | 94.19 | 90.05 | 119.36 | 91.42 |
-| LLM TTFT hop (asr_final -> llm_first_token), LLM turns | 200 | 182.15 | 184.75 | 181.21 | 202.33 | 182.49 |
-| TTS TTFB hop (llm/asr -> tts_first_audio_sent) | 250 | 82.97 | 101.06 | 80.15 | 136.21 | 85.30 |
-| **TTFB total** (vad_end -> tts_first_audio_sent), all turns | 250 | 355.30 | 375.32 | 172.64 | 408.81 | 322.71 |
-| TTFB total, LLM turns only | 200 | 356.05 | 377.33 | 352.15 | 408.81 | 359.24 |
-| TTFB total, template turns only | 50 | 174.50 | 185.79 | 172.64 | 202.21 | 176.62 |
+| ASR hop (vad_end -> asr_final) | 250 | 107.91 | 596.51 | 90.24 | 1005.80 | 176.24 |
+| LLM TTFT hop (asr_final -> llm_first_token), LLM turns | 200 | 221.52 | 334.94 | 185.07 | 373.59 | 237.19 |
+| TTS TTFB hop (llm/asr -> tts_first_audio_sent) | 250 | 171.91 | 452.91 | 80.71 | 930.75 | 208.67 |
+| **TTFB total** (vad_end -> tts_first_audio_sent), all turns | 250 | 528.29 | 1002.45 | 190.57 | 1369.17 | 574.66 |
+| TTFB total, LLM turns only | 200 | 525.43 | 853.08 | 369.56 | 1369.17 | 560.41 |
+| TTFB total, template turns only | 50 | 630.27 | 1158.30 | 190.57 | 1278.49 | 631.65 |
 
 Turns: 250 across 50 calls (200 LLM-call turns, 50 zero-LLM template turns; opening turn excluded — no VAD timestamp).
 
@@ -29,20 +29,20 @@ LOCAL mode: no sleeps at all. Numbers below measure this codebase's own cost wit
 
 | Metric (ms) | n | p50 | p95 | min | max | mean |
 |---|---|---|---|---|---|---|
-| ASR hop (vad_end -> asr_final) | 250 | 0.00 | 0.01 | 0.00 | 0.06 | 0.01 |
-| LLM TTFT hop (asr_final -> llm_first_token), LLM turns | 200 | 0.91 | 1.23 | 0.75 | 2.07 | 0.94 |
-| TTS TTFB hop (llm/asr -> tts_first_audio_sent) | 250 | 1.82 | 2.70 | 0.01 | 4.39 | 1.55 |
-| **TTFB total** (vad_end -> tts_first_audio_sent), all turns | 250 | 2.28 | 3.70 | 0.79 | 5.45 | 2.31 |
-| TTFB total, LLM turns only | 200 | 2.57 | 3.98 | 0.79 | 5.45 | 2.40 |
-| TTFB total, template turns only | 50 | 1.95 | 2.61 | 1.57 | 2.91 | 1.95 |
+| ASR hop (vad_end -> asr_final) | 250 | 0.02 | 0.04 | 0.01 | 0.17 | 0.02 |
+| LLM TTFT hop (asr_final -> llm_first_token), LLM turns | 200 | 5.64 | 10.63 | 3.42 | 15.71 | 6.37 |
+| TTS TTFB hop (llm/asr -> tts_first_audio_sent) | 250 | 12.28 | 26.78 | 0.02 | 45.85 | 12.60 |
+| **TTFB total** (vad_end -> tts_first_audio_sent), all turns | 250 | 16.64 | 34.64 | 3.46 | 45.88 | 17.72 |
+| TTFB total, LLM turns only | 200 | 16.67 | 35.79 | 3.46 | 45.21 | 17.95 |
+| TTFB total, template turns only | 50 | 15.31 | 28.46 | 9.70 | 45.88 | 16.81 |
 
 Turns: 250 across 50 calls (200 LLM-call turns, 50 zero-LLM template turns; opening turn excluded — no VAD timestamp).
 
 ## Reading this against the ~350 ms TTFB bar
 
-- Configured inputs sum to 350 ms (90 ASR + 180 LLM TTFT + 80 TTS) for an LLM turn. Measured configured p50 TTFB on LLM turns: **356.05 ms** (p95 377.33 ms) — that is the configured budget plus this code's overhead, NOT a provider measurement.
-- Zero-LLM template turns (e.g. a verification reprompt) skip the LLM hop entirely; configured p50 TTFB on those turns: **174.50 ms** (ASR + TTS configured hops + code overhead). Tool turns that speak a template confirmation still carry one LLM call for interpretation, so they count as LLM turns.
-- Local mode (no sleeps) p50 TTFB: **2.283 ms**, p95 **3.702 ms** — this is only the cost of our own code with simulate providers.
+- Configured inputs sum to 350 ms (90 ASR + 180 LLM TTFT + 80 TTS) for an LLM turn. Measured configured p50 TTFB on LLM turns: **525.43 ms** (p95 853.08 ms) — that is the configured budget plus this code's overhead, NOT a provider measurement.
+- Zero-LLM template turns (e.g. a verification reprompt) skip the LLM hop entirely; configured p50 TTFB on those turns: **630.27 ms** (ASR + TTS configured hops + code overhead). Tool turns that speak a template confirmation still carry one LLM call for interpretation, so they count as LLM turns.
+- Local mode (no sleeps) p50 TTFB: **16.644 ms**, p95 **34.637 ms** — this is only the cost of our own code with simulate providers.
 
 ## What is measured vs configured vs NOT TESTED
 

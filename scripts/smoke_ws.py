@@ -63,7 +63,7 @@ async def main(scenario_id: str = "S01_happy_path", barge_in: bool = False) -> i
 
             rtask = asyncio.create_task(receiver())
 
-            async def wait_for_agent_text(prev_count: int, timeout: float = 8.0):
+            async def wait_for_agent_text(prev_count: int, timeout: float = 15.0):
                 loop = asyncio.get_event_loop()
                 deadline = loop.time() + timeout
                 while True:
@@ -107,14 +107,21 @@ async def main(scenario_id: str = "S01_happy_path", barge_in: bool = False) -> i
                 if end_flag.is_set():
                     break
             try:
-                await asyncio.wait_for(end_flag.wait(), timeout=8.0)
+                # The closing line streams in realtime (~5.7 s of audio).
+                # Windows timer granularity (~15.6 ms) rounds the 20 ms frame
+                # sleep up to ~31 ms, so allow ~2x plus headroom.
+                await asyncio.wait_for(end_flag.wait(), timeout=30.0)
             except asyncio.TimeoutError:
                 pass
             rtask.cancel()
             await asyncio.gather(rtask, return_exceptions=True)
     finally:
         server_task.cancel()
-        await asyncio.gather(server_task, return_exceptions=True)
+        try:
+            await asyncio.wait_for(asyncio.gather(server_task, return_exceptions=True),
+                                   timeout=10.0)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            pass
         storage.close()
 
     print(f"scenario: {sc.id}  barge_in={barge_in}")

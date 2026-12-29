@@ -125,17 +125,24 @@ async def run_ws_session(ws, *, storage: Storage, scenario: Scenario,
 
     recv_task = asyncio.create_task(recv_loop())
     agent_task = asyncio.create_task(agent_loop())
+    ended_wait = asyncio.create_task(ended.wait())
+    closed_wait = asyncio.create_task(ws.wait_closed())
     try:
-        await ended.wait()
-        await asyncio.sleep(0.05)
-        try:
-            await ws.close(1000, "call ended")
-        except Exception:
-            pass
+        # Leave when the call ends OR the client disconnects. A handler that
+        # outlived its connection would hold the websockets server open forever
+        # (server shutdown waits for every connection handler to return).
+        await asyncio.wait({ended_wait, closed_wait}, return_when=asyncio.FIRST_COMPLETED)
+        if ended.is_set():
+            await asyncio.sleep(0.05)
+            try:
+                await ws.close(1000, "call ended")
+            except Exception:
+                pass
     finally:
-        for t in (recv_task, agent_task):
+        for t in (ended_wait, closed_wait, recv_task, agent_task):
             t.cancel()
-        await asyncio.gather(recv_task, agent_task, return_exceptions=True)
+        await asyncio.gather(ended_wait, closed_wait, recv_task, agent_task,
+                             return_exceptions=True)
 
 
 async def serve(host: str = "127.0.0.1", port: int = 8765,
